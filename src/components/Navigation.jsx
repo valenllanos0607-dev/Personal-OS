@@ -59,7 +59,7 @@ export default function Navigation({
         <div className="space-y-6">
           {/* Brand */}
           <div className="flex items-center gap-2.5 px-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-black font-semibold text-sm tracking-tight">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-black font-title text-lg leading-none pr-0.5">
               O
             </div>
             <p className="font-title text-xl text-zinc-100 leading-none">
@@ -141,7 +141,7 @@ export default function Navigation({
           onClick={() => onSelectTab('home')}
           className="flex items-center gap-2"
         >
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-black font-semibold text-xs">
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-black font-title text-base leading-none pr-0.5">
             O
           </div>
           <span className="font-title text-lg text-zinc-100 leading-none">
