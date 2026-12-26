@@ -480,18 +480,81 @@ export default function PortfolioSection({
   const startEdit = (v) => {
     setEditingId(v.asset.id);
     setEditDraft({
-      quantity: v.asset.quantity ?? '',
-      avgPrice: v.asset.avgPrice ?? '',
-      currentPrice: v.asset.currentPrice ?? v.effectiveUnitPrice ?? '',
+      assetType: v.asset.assetType,
+      ticker: v.asset.ticker ?? '',
+      name: v.asset.name ?? '',
+      currency: v.asset.currency || 'ARS',
+      quantity: v.isUnitBased ? (v.asset.quantity ?? '') : '1',
+      avgPrice: v.isUnitBased
+        ? (v.asset.avgPrice ?? '')
+        : String(v.currentNative || ''),
+      currentPrice: v.isUnitBased
+        ? (v.asset.currentPrice ?? v.effectiveUnitPrice ?? '')
+        : String(v.currentNative || ''),
       purchaseDate: v.asset.purchaseDate || getTodayISO(),
       dpt: v.asset.dpt ?? '',
       dailyVariationPct: v.asset.dailyVariationPct ?? '0',
-      amount: v.asset.amount ?? '',
+      amount: v.isUnitBased
+        ? String(Math.round(v.currentNative * 100) / 100)
+        : (v.asset.amount ?? ''),
       tna: v.asset.tna ?? '',
     });
   };
 
+  const handleChangeAssetCategory = (assetId, nextType) => {
+    if (!ASSET_TYPES[nextType]) return;
+    onChangeAssets((prev) =>
+      prev.map((raw) => {
+        if (raw.id !== assetId) return raw;
+        const a = normalizeAsset(raw);
+        if (a.assetType === nextType) return a;
+        const val = computeAssetValuation(a, usdRate, cryptoPrices);
+        const nextIsUnit = UNIT_BASED_TYPES.has(nextType);
+        const cgId =
+          nextType === 'cripto'
+            ? resolveCoinGeckoId(a.ticker, a.coinGeckoId)
+            : undefined;
+
+        if (nextIsUnit) {
+          const hadUnits = Number(a.quantity) > 0;
+          return {
+            ...a,
+            assetType: nextType,
+            coinGeckoId: cgId || undefined,
+            quantity: hadUnits ? a.quantity : 1,
+            avgPrice: hadUnits
+              ? a.avgPrice || val.effectiveUnitPrice
+              : val.currentNative,
+            currentPrice: hadUnits
+              ? a.currentPrice || val.effectiveUnitPrice
+              : val.currentNative,
+          };
+        }
+
+        return {
+          ...a,
+          assetType: nextType,
+          coinGeckoId: undefined,
+          amount: Math.round(val.currentNative * 100) / 100,
+          quantity: undefined,
+          avgPrice: undefined,
+          currentPrice: undefined,
+        };
+      })
+    );
+  };
+
   const saveEdit = (v) => {
+    const nextType = ASSET_TYPES[editDraft.assetType]
+      ? editDraft.assetType
+      : v.asset.assetType;
+    const nextIsUnit = UNIT_BASED_TYPES.has(nextType);
+    const nextTicker = String(editDraft.ticker ?? v.asset.ticker ?? '')
+      .toUpperCase()
+      .trim();
+    const nextName = String(editDraft.name ?? v.asset.name ?? '').trim();
+    const nextCurrency = editDraft.currency === 'USD' ? 'USD' : 'ARS';
+
     onChangeAssets((prev) =>
       prev.map((a) => {
         if (a.id !== v.asset.id) return a;
@@ -499,7 +562,12 @@ export default function PortfolioSection({
         const dailyVar = Number.parseFloat(
           String(editDraft.dailyVariationPct).replace(',', '.')
         );
-        if (v.isUnitBased) {
+        const cgId =
+          nextType === 'cripto'
+            ? resolveCoinGeckoId(nextTicker || a.ticker, a.coinGeckoId)
+            : undefined;
+
+        if (nextIsUnit) {
           const qty = Number.parseFloat(
             String(editDraft.quantity).replace(',', '.')
           );
@@ -511,10 +579,21 @@ export default function PortfolioSection({
           );
           return {
             ...a,
-            quantity: Number.isFinite(qty) && qty >= 0 ? qty : a.quantity,
-            avgPrice: Number.isFinite(avg) && avg >= 0 ? avg : a.avgPrice,
+            assetType: nextType,
+            ticker: nextTicker || a.ticker,
+            name: nextName || a.name,
+            currency: nextCurrency,
+            coinGeckoId: cgId || undefined,
+            quantity:
+              Number.isFinite(qty) && qty > 0 ? qty : Number(a.quantity) || 1,
+            avgPrice:
+              Number.isFinite(avg) && avg >= 0
+                ? avg
+                : Number(a.avgPrice) || v.currentNative,
             currentPrice:
-              Number.isFinite(cur) && cur >= 0 ? cur : a.currentPrice,
+              Number.isFinite(cur) && cur >= 0
+                ? cur
+                : Number(a.currentPrice) || v.currentNative,
             purchaseDate: editDraft.purchaseDate || a.purchaseDate,
             dpt: Number.isFinite(dptVal) && dptVal > 0 ? dptVal : undefined,
             dailyVariationPct: Number.isFinite(dailyVar) ? dailyVar : 0,
@@ -527,8 +606,24 @@ export default function PortfolioSection({
         const tna = Number.parseFloat(String(editDraft.tna).replace(',', '.'));
         return {
           ...a,
-          amount: Number.isFinite(amt) && amt >= 0 ? amt : a.amount,
-          tna: Number.isFinite(tna) && tna >= 0 ? tna : a.tna,
+          assetType: nextType,
+          ticker: nextTicker || a.ticker,
+          name: nextName || a.name,
+          currency: nextCurrency,
+          coinGeckoId: undefined,
+          amount:
+            Number.isFinite(amt) && amt >= 0
+              ? amt
+              : Math.round(v.currentNative * 100) / 100,
+          tna:
+            nextType === 'fci' || nextType === 'plazo_fijo'
+              ? Number.isFinite(tna) && tna >= 0
+                ? tna
+                : a.tna
+              : undefined,
+          quantity: undefined,
+          avgPrice: undefined,
+          currentPrice: undefined,
           purchaseDate: editDraft.purchaseDate || a.purchaseDate,
         };
       })
@@ -841,6 +936,8 @@ export default function PortfolioSection({
         {/* Inline Edit Drawer if one of the rows in this table is being edited */}
         {rows.map((v) => {
           if (editingId !== v.asset.id) return null;
+          const draftType = editDraft.assetType || v.asset.assetType;
+          const draftIsUnit = UNIT_BASED_TYPES.has(draftType);
           return (
             <div
               key={`edit_${v.asset.id}`}
@@ -849,7 +946,43 @@ export default function PortfolioSection({
               <span className="text-xs font-medium text-sky-300 mr-1 self-center">
                 Editando {v.asset.ticker || v.asset.name}:
               </span>
-              {v.isUnitBased ? (
+
+              <div className="w-40">
+                <label className="block text-[10px] text-zinc-500 mb-1">
+                  Categoría
+                </label>
+                <select
+                  value={draftType}
+                  onChange={(e) =>
+                    setEditDraft((p) => ({ ...p, assetType: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                >
+                  {Object.values(ASSET_TYPES).map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.fullLabel}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="w-20">
+                <label className="block text-[10px] text-zinc-500 mb-1">
+                  Moneda
+                </label>
+                <select
+                  value={editDraft.currency || v.asset.currency}
+                  onChange={(e) =>
+                    setEditDraft((p) => ({ ...p, currency: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                >
+                  <option value="ARS">ARS</option>
+                  <option value="USD">USD</option>
+                </select>
+              </div>
+
+              {draftIsUnit ? (
                 <>
                   <div className="w-24">
                     <label className="block text-[10px] text-zinc-500 mb-1">
@@ -932,7 +1065,7 @@ export default function PortfolioSection({
                 <>
                   <div className="w-32">
                     <label className="block text-[10px] text-zinc-500 mb-1">
-                      Saldo ({v.asset.currency})
+                      Saldo ({editDraft.currency || v.asset.currency})
                     </label>
                     <input
                       type="number"
@@ -944,8 +1077,7 @@ export default function PortfolioSection({
                       className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
                     />
                   </div>
-                  {(v.asset.assetType === 'fci' ||
-                    v.asset.assetType === 'plazo_fijo') && (
+                  {(draftType === 'fci' || draftType === 'plazo_fijo') && (
                     <div className="w-24">
                       <label className="block text-[10px] text-zinc-500 mb-1">
                         TNA %
@@ -1501,17 +1633,35 @@ export default function PortfolioSection({
             >
               {/* Header */}
               <div className="flex items-start justify-between gap-3 border-b border-[#1A1C22] px-5 py-4 bg-[#101218]">
-                <div>
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="mono-num text-sm font-semibold text-sky-400">
                       {a.ticker || a.name}
                     </span>
                     <span className="text-xs text-zinc-500">·</span>
-                    <span className="text-xs text-zinc-400">
-                      Análisis detallado
-                    </span>
+                    <select
+                      aria-label="Categoría de inversión"
+                      value={a.assetType}
+                      onChange={(e) =>
+                        handleChangeAssetCategory(a.id, e.target.value)
+                      }
+                      className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium outline-none cursor-pointer bg-[#0C0C0E] ${
+                        ASSET_TYPES[a.assetType]?.badgeClass ||
+                        'border-[#26262E] text-zinc-300'
+                      }`}
+                    >
+                      {Object.values(ASSET_TYPES).map((t) => (
+                        <option
+                          key={t.id}
+                          value={t.id}
+                          className="bg-[#0C0C0E] text-zinc-200"
+                        >
+                          {t.fullLabel}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <h3 className="text-xl text-white mt-0.5">{a.name}</h3>
+                  <h3 className="text-xl text-white mt-1">{a.name}</h3>
                 </div>
                 <button
                   type="button"
