@@ -58,6 +58,10 @@ export default function App() {
     'pos_focus_subtab_v1',
     'habitos'
   );
+  const [sidebarCollapsed, setSidebarCollapsed] = useLocalStorage(
+    'pos_sidebar_collapsed_v1',
+    false
+  );
   const [settingsSection, setSettingsSection] = useState('entreno');
 
   const activeTab = VALID_TABS.has(storedTab) ? storedTab : 'foco';
@@ -409,9 +413,9 @@ export default function App() {
     async function checkSharedContent() {
       try {
         if (typeof caches !== 'undefined') {
-          const cache = await caches.open('personal-os-share-target-v1');
+          const cache = await caches.open('opus-share-target-v1');
 
-          const sharedResp = await cache.match('/Personal-OS/__shared_file__');
+          const sharedResp = await cache.match('/opus/__shared_file__');
           if (sharedResp && !cancelled) {
             const blob = await sharedResp.blob();
             const encodedName = sharedResp.headers.get('X-Shared-Filename');
@@ -421,15 +425,13 @@ export default function App() {
             const sharedFile = new File([blob], filename, {
               type: blob.type || 'application/octet-stream',
             });
-            await cache.delete('/Personal-OS/__shared_file__');
+            await cache.delete('/opus/__shared_file__');
             setIncomingSharedFile(sharedFile);
             setStoredTab('entreno');
             setToast(`Archivo "${filename}" recibido. Sincronizando...`);
           }
 
-          const sharedImageResp = await cache.match(
-            '/Personal-OS/__shared_image__'
-          );
+          const sharedImageResp = await cache.match('/opus/__shared_image__');
           if (sharedImageResp && !cancelled) {
             const imgBlob = await sharedImageResp.blob();
             const encodedName = sharedImageResp.headers.get('X-Shared-Filename');
@@ -439,18 +441,16 @@ export default function App() {
             const sharedImg = new File([imgBlob], filename, {
               type: imgBlob.type || 'image/png',
             });
-            await cache.delete('/Personal-OS/__shared_image__');
+            await cache.delete('/opus/__shared_image__');
             setIncomingSharedImage(sharedImg);
             setStoredTab('finanzas');
             setToast('Captura de comprobante recibida. Analizando con OCR...');
           }
 
-          const sharedTextResp = await cache.match(
-            '/Personal-OS/__shared_text__'
-          );
+          const sharedTextResp = await cache.match('/opus/__shared_text__');
           if (sharedTextResp && !cancelled) {
             const text = await sharedTextResp.text();
-            await cache.delete('/Personal-OS/__shared_text__');
+            await cache.delete('/opus/__shared_text__');
             if (text.trim()) {
               setIncomingSharedText(text.trim());
               setStoredTab('finanzas');
@@ -801,10 +801,16 @@ export default function App() {
         onSelectTab={handleNavigate}
         activePulseState={workPulse?.active?.state || null}
         activePulseElapsed={activePulseElapsed}
+        collapsed={Boolean(sidebarCollapsed)}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
       />
 
       {/* Main Content Area */}
-      <main className="md:pl-[220px] min-h-dvh pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-12">
+      <main
+        className={`${
+          sidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-[220px]'
+        } min-h-dvh pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-12 transition-[padding] duration-200`}
+      >
         <div className="mx-auto max-w-5xl px-4 pt-5 sm:px-6 md:px-8 md:pt-8">
           {activeTab === 'home' && (
             <HomeModule

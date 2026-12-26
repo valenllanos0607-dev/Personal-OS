@@ -1,7 +1,7 @@
-const SHARE_CACHE_NAME = 'personal-os-share-target-v1';
-const SHARED_FILE_KEY = '/Personal-OS/__shared_file__';
-const SHARED_IMAGE_KEY = '/Personal-OS/__shared_image__';
-const SHARED_TEXT_KEY = '/Personal-OS/__shared_text__';
+const SHARE_CACHE_NAME = 'opus-share-target-v1';
+const SHARED_FILE_KEY = '/opus/__shared_file__';
+const SHARED_IMAGE_KEY = '/opus/__shared_image__';
+const SHARED_TEXT_KEY = '/opus/__shared_text__';
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
@@ -39,7 +39,7 @@ self.addEventListener('fetch', (event) => {
                   },
                 })
               );
-              return Response.redirect('/Personal-OS/?shared_image=1', 303);
+              return Response.redirect('/opus/?shared_image=1', 303);
             }
 
             await cache.put(
@@ -53,7 +53,7 @@ self.addEventListener('fetch', (event) => {
                 },
               })
             );
-            return Response.redirect('/Personal-OS/?shared=1', 303);
+            return Response.redirect('/opus/?shared=1', 303);
           }
 
           // Fallback: shared receipt text (Mercado Pago / Naranja X)
@@ -69,13 +69,13 @@ self.addEventListener('fetch', (event) => {
                 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
               })
             );
-            return Response.redirect('/Personal-OS/?shared_text=1', 303);
+            return Response.redirect('/opus/?shared_text=1', 303);
           }
         } catch (err) {
-          console.error('[Personal OS] Error al recibir contenido compartido:', err);
+          console.error('[Opus] Error al recibir contenido compartido:', err);
         }
 
-        return Response.redirect('/Personal-OS/', 303);
+        return Response.redirect('/opus/', 303);
       })()
     );
   }

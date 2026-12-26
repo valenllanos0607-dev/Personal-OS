@@ -2,6 +2,8 @@ import {
   Activity,
   Brain,
   LayoutGrid,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   Target,
   Timer,
@@ -46,6 +48,8 @@ export default function Navigation({
   onSelectTab,
   activePulseState = null,
   activePulseElapsed = 0,
+  collapsed = false,
+  onToggleCollapse,
 }) {
   const isSettingsActive = activeTab === 'ajustes';
   const pulseBadge = activePulseState
@@ -54,18 +58,63 @@ export default function Navigation({
 
   return (
     <>
-      {/* Desktop minimalist fixed sidebar (220px) */}
-      <aside className="hidden md:flex fixed inset-y-0 left-0 z-30 w-[220px] flex-col justify-between border-r border-[#1C1C20] bg-[#000000] px-3.5 py-5">
+      {/* Desktop minimalist fixed sidebar (collapsible 220px <-> 68px) */}
+      <aside
+        className={`hidden md:flex fixed inset-y-0 left-0 z-30 flex-col justify-between border-r border-[#1C1C20] bg-[#000000] py-5 transition-[width] duration-200 ${
+          collapsed ? 'w-[68px] px-2.5' : 'w-[220px] px-3.5'
+        }`}
+      >
         <div className="space-y-6">
-          {/* Brand */}
-          <div className="flex items-center gap-2.5 px-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-black font-title text-lg leading-none pr-0.5">
-              O
+          {/* Brand + Minimize/Expand Toggle */}
+          {collapsed ? (
+            <div className="flex flex-col items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => onSelectTab('home')}
+                title="Opus"
+                className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-black font-title text-lg leading-none pr-0.5 hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                O
+              </button>
+              {onToggleCollapse && (
+                <button
+                  type="button"
+                  onClick={onToggleCollapse}
+                  title="Expandir barra lateral"
+                  aria-label="Expandir barra lateral"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-[#121216] hover:text-zinc-200 transition-colors cursor-pointer"
+                >
+                  <PanelLeftOpen className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              )}
             </div>
-            <p className="font-title text-xl text-zinc-100 leading-none">
-              Opus
-            </p>
-          </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 pl-2.5 pr-1">
+              <button
+                type="button"
+                onClick={() => onSelectTab('home')}
+                className="flex items-center gap-2.5 cursor-pointer"
+              >
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-black font-title text-lg leading-none pr-0.5">
+                  O
+                </div>
+                <p className="font-title text-xl text-zinc-100 leading-none">
+                  Opus
+                </p>
+              </button>
+              {onToggleCollapse && (
+                <button
+                  type="button"
+                  onClick={onToggleCollapse}
+                  title="Minimizar barra lateral"
+                  aria-label="Minimizar barra lateral"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-[#121216] hover:text-zinc-200 transition-colors cursor-pointer"
+                >
+                  <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Nav Links */}
           <nav className="space-y-1" aria-label="Navegación principal">
@@ -77,7 +126,13 @@ export default function Navigation({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectTab(item.id)}
-                  className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors cursor-pointer ${
+                  title={collapsed ? item.label : undefined}
+                  aria-label={item.label}
+                  className={`w-full flex items-center rounded-xl text-sm transition-colors cursor-pointer ${
+                    collapsed
+                      ? 'justify-center p-2.5'
+                      : 'gap-3 px-3 py-2.5'
+                  } ${
                     isActive
                       ? 'bg-[#141418] text-white font-medium border border-[#24242A]'
                       : 'text-zinc-400 hover:text-zinc-200 hover:bg-[#0C0C0E] border border-transparent'
@@ -89,7 +144,7 @@ export default function Navigation({
                     }`}
                     strokeWidth={isActive ? 2 : 1.75}
                   />
-                  <span>{item.label}</span>
+                  {!collapsed && <span className="truncate">{item.label}</span>}
                 </button>
               );
             })}
@@ -102,22 +157,33 @@ export default function Navigation({
             <button
               type="button"
               onClick={() => onSelectTab('home')}
-              className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-left transition-colors hover:opacity-90 cursor-pointer ${pulseBadge.cls}`}
+              title={`${pulseBadge.label} · ${formatElapsedShort(activePulseElapsed)}`}
+              className={`w-full flex items-center rounded-xl border transition-colors hover:opacity-90 cursor-pointer ${
+                collapsed
+                  ? 'justify-center p-2.5'
+                  : 'justify-between px-3 py-2 text-left'
+              } ${pulseBadge.cls}`}
             >
               <span className="flex items-center gap-2 text-xs">
-                <Timer className="h-3.5 w-3.5 animate-pulse" />
-                {pulseBadge.label}
+                <Timer className="h-3.5 w-3.5 shrink-0 animate-pulse" />
+                {!collapsed && pulseBadge.label}
               </span>
-              <span className="mono-num text-xs font-medium">
-                {formatElapsedShort(activePulseElapsed)}
-              </span>
+              {!collapsed && (
+                <span className="mono-num text-xs font-medium">
+                  {formatElapsedShort(activePulseElapsed)}
+                </span>
+              )}
             </button>
           )}
 
           <button
             type="button"
             onClick={() => onSelectTab('ajustes')}
-            className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors cursor-pointer ${
+            title={collapsed ? 'Ajustes' : undefined}
+            aria-label="Ajustes"
+            className={`w-full flex items-center rounded-xl text-sm transition-colors cursor-pointer ${
+              collapsed ? 'justify-center p-2.5' : 'gap-3 px-3 py-2.5'
+            } ${
               isSettingsActive
                 ? 'bg-[#141418] text-white font-medium border border-[#24242A]'
                 : 'text-zinc-400 hover:text-zinc-200 hover:bg-[#0C0C0E] border border-transparent'
@@ -129,7 +195,7 @@ export default function Navigation({
               }`}
               strokeWidth={isSettingsActive ? 2 : 1.75}
             />
-            <span>Ajustes</span>
+            {!collapsed && <span>Ajustes</span>}
           </button>
         </div>
       </aside>

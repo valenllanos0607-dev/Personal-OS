@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
-  base: '/Personal-OS/',
+  base: '/opus/',
   plugins: [
     react(),
     tailwindcss(),
@@ -21,8 +21,8 @@ export default defineConfig({
         display: 'standalone',
         theme_color: '#000000',
         background_color: '#000000',
-        scope: '/Personal-OS/',
-        start_url: '/Personal-OS/',
+        scope: '/opus/',
+        start_url: '/opus/',
         icons: [
           {
             src: 'icon-192.png',
@@ -44,7 +44,7 @@ export default defineConfig({
           },
         ],
         share_target: {
-          action: '/Personal-OS/share-target',
+          action: '/opus/share-target',
           method: 'POST',
           enctype: 'multipart/form-data',
           params: {
