@@ -1,47 +1,85 @@
 import * as XLSX from 'xlsx';
 import { createId, getTodayISO, offsetDaysISO, toLocalISO } from './storage.js';
 
+export const PAYMENT_METHOD_KINDS = [
+  { id: 'billetera', label: 'Billetera virtual' },
+  { id: 'tarjeta', label: 'Tarjeta' },
+  { id: 'cuenta', label: 'Cuenta bancaria' },
+  { id: 'efectivo', label: 'Efectivo' },
+  { id: 'otro', label: 'Otro' },
+];
+
 export const WALLET_OPTIONS = [
   {
     id: 'mp',
     label: 'Mercado Pago',
     short: 'MP',
+    kind: 'billetera',
+    detail: '',
     badgeClass: 'border-sky-500/25 bg-sky-500/10 text-sky-300',
   },
   {
     id: 'nx',
     label: 'Naranja X',
     short: 'Naranja X',
+    kind: 'billetera',
+    detail: '',
     badgeClass: 'border-orange-500/25 bg-orange-500/10 text-orange-300',
   },
   {
     id: 'tarjeta',
     label: 'Tarjeta',
     short: 'Tarjeta',
+    kind: 'tarjeta',
+    detail: '',
     badgeClass: 'border-violet-500/25 bg-violet-500/10 text-violet-300',
   },
   {
     id: 'banco',
     label: 'Banco',
     short: 'Banco',
+    kind: 'cuenta',
+    detail: '',
     badgeClass: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
   },
   {
     id: 'efectivo',
     label: 'Efectivo',
     short: 'Efectivo',
+    kind: 'efectivo',
+    detail: '',
     badgeClass: 'border-zinc-600/40 bg-zinc-700/25 text-zinc-300',
   },
   {
     id: 'otro',
     label: 'Otro',
     short: 'Otro',
+    kind: 'otro',
+    detail: '',
     badgeClass: 'border-zinc-700 bg-zinc-800/50 text-zinc-400',
   },
 ];
 
-export function getWalletMeta(walletId) {
-  return WALLET_OPTIONS.find((w) => w.id === walletId) || WALLET_OPTIONS[0];
+export function getWalletMeta(walletId, customList = null) {
+  const list =
+    Array.isArray(customList) && customList.length > 0
+      ? customList
+      : WALLET_OPTIONS;
+  const found =
+    list.find((w) => w.id === walletId) ||
+    WALLET_OPTIONS.find((w) => w.id === walletId);
+  if (found) return found;
+  if (walletId) {
+    return {
+      id: walletId,
+      label: String(walletId),
+      short: String(walletId),
+      kind: 'otro',
+      detail: '',
+      badgeClass: 'border-zinc-700 bg-zinc-800/50 text-zinc-300',
+    };
+  }
+  return list[0] || WALLET_OPTIONS[0];
 }
 
 function norm(str = '') {

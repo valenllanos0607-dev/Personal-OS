@@ -27,6 +27,7 @@ import {
   DEFAULT_TRAINING_TAXONOMY,
   getDaySessions,
 } from './data/trainingTaxonomy.js';
+import { WALLET_OPTIONS } from './utils/walletParser.js';
 import {
   buildObsidianGraph,
   serializeObsidianNote,
@@ -139,6 +140,10 @@ export default function App() {
   const [financeCategories, setFinanceCategories] = useLocalStorage(
     'pos_finance_categories_v1',
     () => FINANCE_CATEGORIES
+  );
+  const [paymentMethods, setPaymentMethods] = useLocalStorage(
+    'pos_payment_methods_v1',
+    () => WALLET_OPTIONS
   );
   const [trainingTaxonomy, setTrainingTaxonomy] = useLocalStorage(
     'pos_training_taxonomy_v1',
@@ -781,6 +786,7 @@ export default function App() {
       trainingLogs,
       mindNodes,
       financeCategories,
+      paymentMethods,
       trainingTaxonomy,
       mindCategories,
       obsidianConfig: { ...obsidianConfig, token: '' }, // omit PAT from exported backup file for safety
@@ -806,6 +812,8 @@ export default function App() {
     if (d.trainingLogs) setTrainingLogs(d.trainingLogs);
     if (Array.isArray(d.mindNodes)) setMindNodes(d.mindNodes);
     if (d.financeCategories) setFinanceCategories(d.financeCategories);
+    if (Array.isArray(d.paymentMethods) && d.paymentMethods.length > 0)
+      setPaymentMethods(d.paymentMethods);
     if (Array.isArray(d.trainingTaxonomy))
       setTrainingTaxonomy(d.trainingTaxonomy);
     if (d.mindCategories) setMindCategories(d.mindCategories);
@@ -836,6 +844,7 @@ export default function App() {
     setTrainingLogs(createInitialTraining());
     setMindNodes(createInitialMind());
     setFinanceCategories(FINANCE_CATEGORIES);
+    setPaymentMethods(WALLET_OPTIONS);
     setTrainingTaxonomy(DEFAULT_TRAINING_TAXONOMY);
     setMindCategories(MIND_CATEGORIES);
     handleDisconnectObsidian();
@@ -1037,6 +1046,8 @@ export default function App() {
               finance={finance}
               setFinance={setFinance}
               categories={financeCategories}
+              paymentMethods={paymentMethods}
+              setPaymentMethods={setPaymentMethods}
               incomingSharedText={incomingSharedText}
               onConsumeSharedText={() => setIncomingSharedText('')}
               incomingSharedImage={incomingSharedImage}
@@ -1105,6 +1116,8 @@ export default function App() {
               setFinance={setFinance}
               financeCategories={financeCategories}
               setFinanceCategories={setFinanceCategories}
+              paymentMethods={paymentMethods}
+              setPaymentMethods={setPaymentMethods}
               trainingTaxonomy={trainingTaxonomy}
               setTrainingTaxonomy={setTrainingTaxonomy}
               trainingLogs={trainingLogs}

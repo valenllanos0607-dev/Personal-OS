@@ -27,6 +27,7 @@ export default function WalletImportModal({
   open,
   onClose,
   categories,
+  paymentMethods = WALLET_OPTIONS,
   existingTransactions,
   onConfirmTransactions,
   initialSharedText = '',
@@ -602,7 +603,10 @@ export default function WalletImportModal({
                       }
                       className="rounded-lg border border-[#1E1E24] bg-[#0E0E12] px-2.5 py-1 text-xs text-zinc-200 outline-none"
                     >
-                      {WALLET_OPTIONS.map((w) => (
+                      {(paymentMethods.length > 0
+                        ? paymentMethods
+                        : WALLET_OPTIONS
+                      ).map((w) => (
                         <option key={w.id} value={w.id}>
                           {w.label}
                         </option>

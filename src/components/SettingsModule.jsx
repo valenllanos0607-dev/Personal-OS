@@ -37,6 +37,8 @@ import {
 } from 'lucide-react';
 import { formatTimeHHMM } from '../utils/marketData.js';
 import { supportsLocalFolderSync } from '../utils/obsidianSync.js';
+import { WALLET_OPTIONS } from '../utils/walletParser.js';
+import PaymentMethodsEditor from './PaymentMethodsEditor.jsx';
 import {
   ACCENT_PALETTE,
   FINANCE_ICON_CHOICES,
@@ -90,6 +92,8 @@ export default function SettingsModule({
   setFinance,
   financeCategories,
   setFinanceCategories,
+  paymentMethods = WALLET_OPTIONS,
+  setPaymentMethods,
   trainingTaxonomy = DEFAULT_TRAINING_TAXONOMY,
   setTrainingTaxonomy,
   trainingLogs,
@@ -1260,6 +1264,26 @@ export default function SettingsModule({
               </button>
             </form>
           </section>
+
+          {/* Custom Payment Methods, Accounts & Cards */}
+          {setPaymentMethods && (
+            <section className="surface-card p-5 space-y-4">
+              <div>
+                <h2 className="text-sm font-medium text-zinc-100">
+                  Métodos de pago, cuentas y tarjetas
+                </h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Agregá, renombrá o eliminá billeteras, cuentas bancarias y
+                  tarjetas para movimientos y suscripciones
+                </p>
+              </div>
+              <PaymentMethodsEditor
+                paymentMethods={paymentMethods}
+                setPaymentMethods={setPaymentMethods}
+                onNotify={showNotice}
+              />
+            </section>
+          )}
         </div>
       )}
 

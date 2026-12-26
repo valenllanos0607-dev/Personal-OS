@@ -26,6 +26,7 @@ import { FINANCE_CATEGORIES } from '../data/initialData.js';
 import { FINANCE_ICONS_MAP } from './SettingsModule.jsx';
 import PortfolioSection, { computeAssetValuation } from './PortfolioSection.jsx';
 import WalletImportModal from './WalletImportModal.jsx';
+import PaymentMethodsEditor from './PaymentMethodsEditor.jsx';
 import {
   DOLAR_REFERENCE_OPTIONS,
   fetchLiveDolarRates,
@@ -117,12 +118,19 @@ export default function FinanceModule({
   finance,
   setFinance,
   categories = FINANCE_CATEGORIES,
+  paymentMethods = WALLET_OPTIONS,
+  setPaymentMethods,
   incomingSharedText = '',
   onConsumeSharedText,
   incomingSharedImage = null,
   onConsumeSharedImage,
 }) {
   const [subTab, setSubTab] = useState('movimientos');
+  const activePaymentMethods =
+    Array.isArray(paymentMethods) && paymentMethods.length > 0
+      ? paymentMethods
+      : WALLET_OPTIONS;
+  const defaultWalletId = activePaymentMethods[0]?.id || 'mp';
 
   // Live 24/7 DolarAPI state (cached in localStorage for offline fallback)
   const [dolarCache, setDolarCache] = useState(() => readDolarCache());
@@ -143,12 +151,13 @@ export default function FinanceModule({
   // Modals & filters
   const [showTxModal, setShowTxModal] = useState(false);
   const [showWalletModal, setShowWalletModal] = useState(false);
+  const [showPaymentMethodsModal, setShowPaymentMethodsModal] = useState(false);
   const [txForm, setTxForm] = useState({
     description: '',
     amount: '',
     currency: 'ARS',
     category: 'super',
-    wallet: 'mp',
+    wallet: defaultWalletId,
     date: getTodayISO(),
   });
 
@@ -168,7 +177,12 @@ export default function FinanceModule({
     amount: '',
     currency: 'ARS',
     billingDay: '10',
+    paymentMethodId: defaultWalletId,
+    account: '',
+    card: '',
   });
+  const [editingSubId, setEditingSubId] = useState(null);
+  const [editingSubDraft, setEditingSubDraft] = useState(null);
 
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [walletFilter, setWalletFilter] = useState('all');
@@ -515,12 +529,72 @@ export default function FinanceModule({
             1,
             Math.min(31, Number.parseInt(subForm.billingDay, 10) || 1)
           ),
+          paymentMethodId: subForm.paymentMethodId || defaultWalletId,
+          account: subForm.account.trim(),
+          card: subForm.card.trim(),
           active: true,
         },
       ],
     }));
-    setSubForm({ name: '', amount: '', currency: 'ARS', billingDay: '10' });
+    setSubForm({
+      name: '',
+      amount: '',
+      currency: 'ARS',
+      billingDay: '10',
+      paymentMethodId: defaultWalletId,
+      account: '',
+      card: '',
+    });
     setShowSubForm(false);
+  };
+
+  const startEditSub = (sub) => {
+    setEditingSubId(sub.id);
+    setEditingSubDraft({
+      name: sub.name || '',
+      amount: String(sub.amount ?? ''),
+      currency: sub.currency || 'ARS',
+      billingDay: String(sub.billingDay ?? '10'),
+      paymentMethodId: sub.paymentMethodId || defaultWalletId,
+      account: sub.account || '',
+      card: sub.card || '',
+    });
+  };
+
+  const saveEditSub = (subId) => {
+    if (!editingSubDraft) return;
+    const amount = Number.parseFloat(
+      String(editingSubDraft.amount).replace(',', '.')
+    );
+    const name = editingSubDraft.name.trim();
+    if (!name || !Number.isFinite(amount) || amount <= 0) return;
+
+    setFinance((prev) => ({
+      ...prev,
+      subscriptions: prev.subscriptions.map((s) =>
+        s.id === subId
+          ? {
+              ...s,
+              name,
+              amount,
+              currency: editingSubDraft.currency === 'USD' ? 'USD' : 'ARS',
+              billingDay: Math.max(
+                1,
+                Math.min(
+                  31,
+                  Number.parseInt(editingSubDraft.billingDay, 10) || 1
+                )
+              ),
+              paymentMethodId:
+                editingSubDraft.paymentMethodId || defaultWalletId,
+              account: editingSubDraft.account.trim(),
+              card: editingSubDraft.card.trim(),
+            }
+          : s
+      ),
+    }));
+    setEditingSubId(null);
+    setEditingSubDraft(null);
   };
 
   const handleToggleSub = (id) => {
@@ -996,9 +1070,9 @@ export default function FinanceModule({
                     : 'border border-[#19191E] bg-[#08080A] text-zinc-500 hover:text-zinc-300'
                 }`}
               >
-                Todas las billeteras
+                Todos los métodos
               </button>
-              {WALLET_OPTIONS.filter((w) => w.id !== 'otro').map((w) => (
+              {activePaymentMethods.map((w) => (
                 <button
                   key={w.id}
                   type="button"
@@ -1012,6 +1086,16 @@ export default function FinanceModule({
                   {w.label}
                 </button>
               ))}
+              {setPaymentMethods && (
+                <button
+                  type="button"
+                  onClick={() => setShowPaymentMethodsModal(true)}
+                  className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-dashed border-[#2A2A34] bg-[#08080A] px-2.5 py-1 text-[11px] text-zinc-400 hover:border-zinc-500 hover:text-white cursor-pointer"
+                >
+                  <Pencil className="h-2.5 w-2.5" />
+                  <span>Gestionar métodos</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1039,7 +1123,9 @@ export default function FinanceModule({
                         categories.otros ||
                         Object.values(categories)[0] ||
                         FINANCE_CATEGORIES.otros;
-                      const wMeta = tx.wallet ? getWalletMeta(tx.wallet) : null;
+                      const wMeta = tx.wallet
+                        ? getWalletMeta(tx.wallet, activePaymentMethods)
+                        : null;
 
                       return (
                         <div
@@ -1291,140 +1377,350 @@ export default function FinanceModule({
       {/* Sub-tab 3: Suscripciones */}
       {subTab === 'suscripciones' && (
         <div className="space-y-3.5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-zinc-400">
               Total mensual recurrente:{' '}
               <span className="mono-num text-zinc-100 font-medium">
                 {formatARS(totalSubsARS)}
               </span>
             </p>
-            <button
-              type="button"
-              onClick={() => setShowSubForm((v) => !v)}
-              className="flex items-center gap-1.5 rounded-xl border border-[#24242A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-200 hover:bg-[#141418] cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Nueva suscripción
-            </button>
+            <div className="flex items-center gap-2">
+              {setPaymentMethods && (
+                <button
+                  type="button"
+                  onClick={() => setShowPaymentMethodsModal(true)}
+                  className="flex items-center gap-1.5 rounded-xl border border-[#24242A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-400 hover:bg-[#141418] hover:text-zinc-200 cursor-pointer"
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>Métodos</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowSubForm((v) => !v)}
+                className="flex items-center gap-1.5 rounded-xl border border-[#24242A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-200 hover:bg-[#141418] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Nueva suscripción
+              </button>
+            </div>
           </div>
 
           {showSubForm && (
             <form
               onSubmit={handleAddSub}
-              className="surface-card p-4 grid grid-cols-1 gap-3 sm:grid-cols-5"
+              className="surface-card p-4 space-y-3"
             >
-              <input
-                type="text"
-                placeholder="Servicio (ej. YouTube Premium)"
-                value={subForm.name}
-                onChange={(e) =>
-                  setSubForm((p) => ({ ...p, name: e.target.value }))
-                }
-                required
-                className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-              />
-              <div className="flex gap-1.5">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
                 <input
-                  type="number"
-                  step="any"
-                  inputMode="decimal"
-                  placeholder="Monto"
-                  value={subForm.amount}
+                  type="text"
+                  placeholder="Servicio (ej. YouTube Premium, Spotify, iCloud)"
+                  value={subForm.name}
                   onChange={(e) =>
-                    setSubForm((p) => ({ ...p, amount: e.target.value }))
+                    setSubForm((p) => ({ ...p, name: e.target.value }))
                   }
                   required
-                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                  className="sm:col-span-5 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
                 />
-                <select
-                  value={subForm.currency}
+                <div className="sm:col-span-4 flex gap-1.5">
+                  <input
+                    type="number"
+                    step="any"
+                    inputMode="decimal"
+                    placeholder="Monto"
+                    value={subForm.amount}
+                    onChange={(e) =>
+                      setSubForm((p) => ({ ...p, amount: e.target.value }))
+                    }
+                    required
+                    className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                  <select
+                    value={subForm.currency}
+                    onChange={(e) =>
+                      setSubForm((p) => ({ ...p, currency: e.target.value }))
+                    }
+                    className="rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-xs text-zinc-200 outline-none"
+                  >
+                    <option value="ARS">ARS</option>
+                    <option value="USD">USD</option>
+                  </select>
+                </div>
+                <input
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="Día cobro"
+                  value={subForm.billingDay}
                   onChange={(e) =>
-                    setSubForm((p) => ({ ...p, currency: e.target.value }))
+                    setSubForm((p) => ({ ...p, billingDay: e.target.value }))
                   }
-                  className="rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-xs text-zinc-200 outline-none"
-                >
-                  <option value="ARS">ARS</option>
-                  <option value="USD">USD</option>
-                </select>
+                  className="mono-num sm:col-span-3 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
               </div>
-              <input
-                type="number"
-                min="1"
-                max="31"
-                placeholder="Día cobro"
-                value={subForm.billingDay}
-                onChange={(e) =>
-                  setSubForm((p) => ({ ...p, billingDay: e.target.value }))
-                }
-                className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-              />
-              <button
-                type="submit"
-                className="rounded-xl bg-white px-3 py-2 text-sm font-medium text-black hover:opacity-90 cursor-pointer"
-              >
-                Agregar
-              </button>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                <select
+                  value={subForm.paymentMethodId}
+                  onChange={(e) =>
+                    setSubForm((p) => ({
+                      ...p,
+                      paymentMethodId: e.target.value,
+                    }))
+                  }
+                  aria-label="Método de pago de la suscripción"
+                  className="sm:col-span-4 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-zinc-200 outline-none focus:border-zinc-500"
+                >
+                  {activePaymentMethods.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      Método: {m.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="Cuenta (ej. Galicia ARS, MP personal, Brubank)"
+                  value={subForm.account}
+                  onChange={(e) =>
+                    setSubForm((p) => ({ ...p, account: e.target.value }))
+                  }
+                  className="sm:col-span-3 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
+                <input
+                  type="text"
+                  placeholder="Tarjeta (ej. Visa •4521, Débito MP)"
+                  value={subForm.card}
+                  onChange={(e) =>
+                    setSubForm((p) => ({ ...p, card: e.target.value }))
+                  }
+                  className="sm:col-span-3 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
+                <button
+                  type="submit"
+                  className="sm:col-span-2 rounded-xl bg-white px-3 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+                >
+                  Agregar
+                </button>
+              </div>
             </form>
           )}
 
           <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
             {finance.subscriptions.map((sub) => {
               const active = sub.active !== false;
+              const pmMeta = sub.paymentMethodId
+                ? getWalletMeta(sub.paymentMethodId, activePaymentMethods)
+                : null;
+              const isEditing = editingSubId === sub.id && editingSubDraft;
+
               return (
-                <div
-                  key={sub.id}
-                  className={`flex items-center justify-between gap-3 px-4 py-3.5 ${
-                    !active ? 'opacity-45' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-800/70 text-zinc-300">
-                      <Repeat className="h-4 w-4" strokeWidth={1.75} />
+                <div key={sub.id} className={!active ? 'opacity-50' : ''}>
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-800/70 text-zinc-300">
+                        <Repeat className="h-4 w-4" strokeWidth={1.75} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-zinc-100">
+                          {sub.name}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <span className="text-xs text-zinc-500">
+                            Día{' '}
+                            <span className="mono-num text-zinc-400">
+                              {sub.billingDay}
+                            </span>
+                          </span>
+                          {pmMeta && (
+                            <span
+                              className={`rounded-md border px-1.5 py-0.5 text-[10px] ${pmMeta.badgeClass}`}
+                            >
+                              {pmMeta.short}
+                            </span>
+                          )}
+                          {sub.account && (
+                            <span className="rounded-md border border-[#24242C] bg-[#121216] px-1.5 py-0.5 text-[10px] text-zinc-300">
+                              Cuenta: {sub.account}
+                            </span>
+                          )}
+                          {sub.card && (
+                            <span className="rounded-md border border-[#24242C] bg-[#121216] px-1.5 py-0.5 text-[10px] text-zinc-300">
+                              Tarjeta: {sub.card}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-zinc-100">
-                        {sub.name}
-                      </p>
-                      <p className="text-xs text-zinc-500 mt-0.5">
-                        Se renueva el día{' '}
-                        <span className="mono-num">{sub.billingDay}</span>
-                      </p>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right mr-1">
+                        <p className="mono-num text-sm font-medium text-white">
+                          {sub.currency === 'USD'
+                            ? formatUSD(sub.amount)
+                            : formatARS(sub.amount)}
+                        </p>
+                        {sub.currency === 'USD' && (
+                          <p className="mono-num text-[11px] text-zinc-500">
+                            {formatARS(toARS(sub.amount, 'USD'))}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSub(sub.id)}
+                        className={`rounded-lg border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                          active
+                            ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                            : 'border-[#24242A] bg-[#141418] text-zinc-400'
+                        }`}
+                      >
+                        {active ? 'Activa' : 'Pausada'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isEditing
+                            ? (setEditingSubId(null), setEditingSubDraft(null))
+                            : startEditSub(sub)
+                        }
+                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800/70 hover:text-zinc-200 cursor-pointer"
+                        aria-label="Editar suscripción"
+                        title="Editar método, cuenta, tarjeta o monto"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSub(sub.id)}
+                        className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800/70 hover:text-rose-400 cursor-pointer"
+                        aria-label="Eliminar suscripción"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
-                    <div className="text-right">
-                      <p className="mono-num text-sm font-medium text-white">
-                        {sub.currency === 'USD'
-                          ? formatUSD(sub.amount)
-                          : formatARS(sub.amount)}
-                      </p>
-                      {sub.currency === 'USD' && (
-                        <p className="mono-num text-[11px] text-zinc-500">
-                          {formatARS(toARS(sub.amount, 'USD'))}
-                        </p>
-                      )}
+                  {/* Inline Subscription Editor */}
+                  {isEditing && (
+                    <div className="border-t border-[#1E1E26] bg-[#08080B] px-4 py-3 space-y-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          value={editingSubDraft.name}
+                          onChange={(e) =>
+                            setEditingSubDraft((p) => ({
+                              ...p,
+                              name: e.target.value,
+                            }))
+                          }
+                          placeholder="Servicio"
+                          className="col-span-2 sm:col-span-4 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-base sm:text-xs text-white outline-none"
+                        />
+                        <input
+                          type="number"
+                          step="any"
+                          value={editingSubDraft.amount}
+                          onChange={(e) =>
+                            setEditingSubDraft((p) => ({
+                              ...p,
+                              amount: e.target.value,
+                            }))
+                          }
+                          placeholder="Monto"
+                          className="mono-num sm:col-span-3 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-base sm:text-xs text-white outline-none"
+                        />
+                        <select
+                          value={editingSubDraft.currency}
+                          onChange={(e) =>
+                            setEditingSubDraft((p) => ({
+                              ...p,
+                              currency: e.target.value,
+                            }))
+                          }
+                          className="sm:col-span-2 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2 py-1.5 text-xs text-zinc-200 outline-none"
+                        >
+                          <option value="ARS">ARS</option>
+                          <option value="USD">USD</option>
+                        </select>
+                        <input
+                          type="number"
+                          min="1"
+                          max="31"
+                          value={editingSubDraft.billingDay}
+                          onChange={(e) =>
+                            setEditingSubDraft((p) => ({
+                              ...p,
+                              billingDay: e.target.value,
+                            }))
+                          }
+                          placeholder="Día"
+                          className="mono-num col-span-2 sm:col-span-3 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-base sm:text-xs text-white outline-none"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                        <select
+                          value={editingSubDraft.paymentMethodId}
+                          onChange={(e) =>
+                            setEditingSubDraft((p) => ({
+                              ...p,
+                              paymentMethodId: e.target.value,
+                            }))
+                          }
+                          className="sm:col-span-4 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
+                        >
+                          {activePaymentMethods.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              Método: {m.label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={editingSubDraft.account}
+                          onChange={(e) =>
+                            setEditingSubDraft((p) => ({
+                              ...p,
+                              account: e.target.value,
+                            }))
+                          }
+                          placeholder="Cuenta (ej. Galicia ARS, MP)"
+                          className="sm:col-span-3 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={editingSubDraft.card}
+                          onChange={(e) =>
+                            setEditingSubDraft((p) => ({
+                              ...p,
+                              card: e.target.value,
+                            }))
+                          }
+                          placeholder="Tarjeta (ej. Visa •4521)"
+                          className="sm:col-span-3 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                        />
+                        <div className="sm:col-span-2 flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => saveEditSub(sub.id)}
+                            className="rounded-lg bg-white px-2.5 py-1.5 text-xs font-medium text-black cursor-pointer"
+                          >
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSubId(null);
+                              setEditingSubDraft(null);
+                            }}
+                            className="rounded-lg p-1.5 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleSub(sub.id)}
-                      className={`rounded-lg border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
-                        active
-                          ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                          : 'border-[#24242A] bg-[#141418] text-zinc-400'
-                      }`}
-                    >
-                      {active ? 'Activa' : 'Pausada'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteSub(sub.id)}
-                      className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800/70 hover:text-rose-400 cursor-pointer"
-                      aria-label="Eliminar suscripción"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -1565,7 +1861,7 @@ export default function FinanceModule({
                     }
                     className="w-full rounded-xl border border-[#222228] bg-[#050507] px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
                   >
-                    {WALLET_OPTIONS.map((w) => (
+                    {activePaymentMethods.map((w) => (
                       <option key={w.id} value={w.id}>
                         {w.label}
                       </option>
@@ -1604,6 +1900,7 @@ export default function FinanceModule({
         open={showWalletModal}
         onClose={() => setShowWalletModal(false)}
         categories={categories}
+        paymentMethods={activePaymentMethods}
         existingTransactions={finance.transactions}
         onConfirmTransactions={handleConfirmWalletImports}
         initialSharedText={incomingSharedText}
@@ -1611,6 +1908,44 @@ export default function FinanceModule({
         initialSharedImage={incomingSharedImage}
         onConsumeSharedImage={onConsumeSharedImage}
       />
+
+      {/* Modal: Gestionar métodos de pago */}
+      {showPaymentMethodsModal && setPaymentMethods && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setShowPaymentMethodsModal(false)}
+        >
+          <div
+            className="w-full sm:max-w-2xl max-h-[88dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-[#24242E] bg-[#0C0C0E] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#1A1C22] px-5 py-4 bg-[#101218]">
+              <div>
+                <h3 className="text-lg text-white leading-tight">
+                  Métodos de pago, cuentas y tarjetas
+                </h3>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Editá, cambiá o quitá tus medios de pago para movimientos y
+                  suscripciones
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPaymentMethodsModal(false)}
+                className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-5">
+              <PaymentMethodsEditor
+                paymentMethods={activePaymentMethods}
+                setPaymentMethods={setPaymentMethods}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
