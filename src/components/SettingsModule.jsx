@@ -39,6 +39,7 @@ import { formatTimeHHMM } from '../utils/marketData.js';
 import { supportsLocalFolderSync } from '../utils/obsidianSync.js';
 import { WALLET_OPTIONS } from '../utils/walletParser.js';
 import PaymentMethodsEditor from './PaymentMethodsEditor.jsx';
+import CloudSyncCard from './CloudSyncCard.jsx';
 import {
   ACCENT_PALETTE,
   FINANCE_ICON_CHOICES,
@@ -81,7 +82,7 @@ const SETTINGS_TABS = [
   { id: 'entreno', label: 'Entreno y días', icon: Activity },
   { id: 'finanzas', label: 'Finanzas', icon: Wallet },
   { id: 'mente', label: 'Mente / Obsidian', icon: Brain },
-  { id: 'general', label: 'Backup y datos', icon: RotateCcw },
+  { id: 'general', label: 'Sync y Backup', icon: RefreshCw },
 ];
 
 const RPE_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -106,6 +107,15 @@ export default function SettingsModule({
   onSyncObsidianGitHub,
   onPickLocalObsidianVault,
   onDisconnectObsidian,
+  cloudSyncConfig,
+  setCloudSyncConfig,
+  cloudSyncState,
+  onConnectCloudSync,
+  onSyncCloudNow,
+  onForcePushCloud,
+  onForcePullCloud,
+  onDisconnectCloudSync,
+  onPairCloudWithCode,
   onExportFullBackup,
   onRestoreFullBackup,
   onResetAllData,
@@ -1671,10 +1681,25 @@ export default function SettingsModule({
       )}
 
       {/* ======================================================= */}
-      {/* TAB 4: BACKUP COMPLETO Y DATOS                          */}
+      {/* TAB 4: SYNC EN LA NUBE + BACKUP COMPLETO Y DATOS        */}
       {/* ======================================================= */}
       {section === 'general' && (
         <div className="space-y-4">
+          {setCloudSyncConfig && (
+            <CloudSyncCard
+              config={cloudSyncConfig}
+              setConfig={setCloudSyncConfig}
+              syncState={cloudSyncState}
+              onConnectAndSync={onConnectCloudSync}
+              onSyncNow={onSyncCloudNow}
+              onForcePush={onForcePushCloud}
+              onForcePull={onForcePullCloud}
+              onDisconnect={onDisconnectCloudSync}
+              onPairWithCode={onPairCloudWithCode}
+              onNotify={showNotice}
+            />
+          )}
+
           <section className="surface-card p-5 space-y-4">
             <div>
               <h2 className="text-sm font-medium text-zinc-100">

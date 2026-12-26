@@ -43,6 +43,14 @@ import {
   writeNoteToLocalVault,
 } from './utils/obsidianSync.js';
 import {
+  DEFAULT_CLOUD_SYNC_CONFIG,
+  detectDeviceLabel,
+  getOrCreateDeviceId,
+  pullCloudSnapshot,
+  pushCloudSnapshot,
+  testCloudSyncRepo,
+} from './utils/cloudSync.js';
+import {
   createId,
   getTodayISO,
   toLocalISO,
@@ -135,6 +143,30 @@ export default function App() {
     createInitialRadarEvents
   );
   const [showWeeklyReview, setShowWeeklyReview] = useState(false);
+
+  // Cross-device private GitHub Cloud Sync (PC <-> Mobile)
+  const [cloudSyncConfig, setCloudSyncConfig] = useLocalStorage(
+    'pos_cloud_sync_config_v1',
+    () => DEFAULT_CLOUD_SYNC_CONFIG
+  );
+  const [cloudSyncMeta, setCloudSyncMeta] = useLocalStorage(
+    'pos_cloud_sync_meta_v1',
+    () => ({
+      lastSyncedAt: null,
+      lastSyncedSha: null,
+      localDirtyAt: null,
+    })
+  );
+  const [cloudSyncStatus, setCloudSyncStatus] = useState('idle');
+  const [cloudSyncError, setCloudSyncError] = useState('');
+  const [cloudSyncMessage, setCloudSyncMessage] = useState('');
+  const [cloudConflict, setCloudConflict] = useState(null);
+
+  const didMountSyncRef = useRef(false);
+  const applyingRemoteRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+  const lastAutoPullRef = useRef(0);
+  const cloudSyncRef = useRef({});
 
   // Persistent customizable taxonomies
   const [financeCategories, setFinanceCategories] = useLocalStorage(
@@ -829,6 +861,306 @@ export default function App() {
     return true;
   };
 
+  // --- Cross-Device Cloud Sync Engine (Private GitHub Repo) ---
+  const buildCloudSnapshotPayload = () => ({
+    app: 'Opus',
+    schemaVersion: 6,
+    updatedAt: new Date().toISOString(),
+    deviceId: getOrCreateDeviceId(),
+    deviceLabel: detectDeviceLabel(),
+    data: handleExportFullBackup().data,
+  });
+
+  const applyRemoteCloudSnapshot = (snapshot, remoteSha) => {
+    applyingRemoteRef.current = true;
+    handleRestoreFullBackup(snapshot);
+    const syncedAt = snapshot?.updatedAt || new Date().toISOString();
+    setCloudSyncMeta({
+      lastSyncedAt: syncedAt,
+      lastSyncedSha: remoteSha || null,
+      localDirtyAt: null,
+    });
+    setCloudConflict(null);
+    setCloudSyncStatus('synced');
+    setCloudSyncError('');
+  };
+
+  const runCloudSync = async ({
+    mode = 'auto',
+    overrideConfig = null,
+    silent = false,
+  } = {}) => {
+    const cfg = overrideConfig || cloudSyncRef.current.config;
+    const meta = cloudSyncRef.current.meta;
+    if (!cfg?.repo || !cfg?.token) return false;
+    if (syncInFlightRef.current) return false;
+
+    syncInFlightRef.current = true;
+    setCloudSyncStatus('syncing');
+    setCloudSyncError('');
+    if (!silent) setCloudSyncMessage('');
+
+    try {
+      if (mode === 'push') {
+        const remote = await pullCloudSnapshot(cfg).catch(() => ({
+          exists: false,
+          sha: null,
+        }));
+        const snap = cloudSyncRef.current.buildSnapshot();
+        const pushed = await pushCloudSnapshot(cfg, snap, remote?.sha || null);
+        setCloudSyncMeta({
+          lastSyncedAt: pushed.updatedAt,
+          lastSyncedSha: pushed.sha,
+          localDirtyAt: null,
+        });
+        setCloudConflict(null);
+        setCloudSyncStatus('synced');
+        if (!silent) {
+          setCloudSyncMessage('Datos subidos a tu nube privada.');
+          setToast('Sincronizado con la nube.');
+        }
+        return true;
+      }
+
+      const remote = await pullCloudSnapshot(cfg);
+
+      if (mode === 'pull') {
+        if (!remote.exists || !remote.snapshot?.data) {
+          setCloudSyncStatus('synced');
+          setCloudSyncMessage('Todavía no hay datos guardados en la nube.');
+          return false;
+        }
+        applyRemoteCloudSnapshot(remote.snapshot, remote.sha);
+        if (!silent) {
+          setCloudSyncMessage('Datos descargados desde la nube.');
+          setToast('Datos actualizados desde la nube.');
+        }
+        return true;
+      }
+
+      // Smart bidirectional 'auto' sync
+      if (!remote.exists || !remote.snapshot?.data) {
+        // First push: initialize opus-data.json in the private repo
+        const snap = cloudSyncRef.current.buildSnapshot();
+        const pushed = await pushCloudSnapshot(cfg, snap, null);
+        setCloudSyncMeta({
+          lastSyncedAt: pushed.updatedAt,
+          lastSyncedSha: pushed.sha,
+          localDirtyAt: null,
+        });
+        setCloudSyncStatus('synced');
+        if (!silent) {
+          setCloudSyncMessage('Nube inicializada con tus datos actuales.');
+          setToast('Nube privada inicializada.');
+        }
+        return true;
+      }
+
+      const remoteShaChanged =
+        Boolean(remote.sha) && remote.sha !== meta?.lastSyncedSha;
+      const isLocalDirty = Boolean(meta?.localDirtyAt);
+
+      if (!remoteShaChanged) {
+        if (isLocalDirty) {
+          const snap = cloudSyncRef.current.buildSnapshot();
+          const pushed = await pushCloudSnapshot(cfg, snap, remote.sha);
+          setCloudSyncMeta({
+            lastSyncedAt: pushed.updatedAt,
+            lastSyncedSha: pushed.sha,
+            localDirtyAt: null,
+          });
+          setCloudSyncStatus('synced');
+          if (!silent) setCloudSyncMessage('Cambios guardados en la nube.');
+        } else {
+          setCloudSyncMeta((prev) => ({
+            ...prev,
+            lastSyncedAt: prev.lastSyncedAt || new Date().toISOString(),
+            lastSyncedSha: remote.sha,
+          }));
+          setCloudSyncStatus('synced');
+          if (!silent) setCloudSyncMessage('Todo al día.');
+        }
+        return true;
+      }
+
+      // Remote changed since last sync
+      const remoteTs = Date.parse(remote.snapshot?.updatedAt || '') || 0;
+      const localTs = Date.parse(meta?.localDirtyAt || '') || 0;
+
+      if (!isLocalDirty || remoteTs >= localTs) {
+        if (isLocalDirty && meta?.lastSyncedSha && remoteTs > 0) {
+          // Both devices edited offline -> let user choose safely
+          setCloudConflict({
+            remoteSnapshot: remote.snapshot,
+            remoteSha: remote.sha,
+          });
+          setCloudSyncStatus('conflict');
+          return false;
+        }
+        applyRemoteCloudSnapshot(remote.snapshot, remote.sha);
+        if (!silent) {
+          setCloudSyncMessage('Actualizado con cambios de tu otro dispositivo.');
+          setToast('Opus sincronizado desde tu otro dispositivo.');
+        }
+        return true;
+      }
+
+      // Local changes are newer than remote -> push local
+      const snap = cloudSyncRef.current.buildSnapshot();
+      const pushed = await pushCloudSnapshot(cfg, snap, remote.sha);
+      setCloudSyncMeta({
+        lastSyncedAt: pushed.updatedAt,
+        lastSyncedSha: pushed.sha,
+        localDirtyAt: null,
+      });
+      setCloudSyncStatus('synced');
+      if (!silent) setCloudSyncMessage('Cambios sincronizados en la nube.');
+      return true;
+    } catch (err) {
+      setCloudSyncStatus('error');
+      setCloudSyncError(err?.message || 'Error al sincronizar con GitHub.');
+      return false;
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  };
+
+  cloudSyncRef.current = {
+    config: cloudSyncConfig,
+    meta: cloudSyncMeta,
+    buildSnapshot: buildCloudSnapshotPayload,
+    runCloudSync,
+  };
+
+  const handleConnectCloudSync = async () => {
+    setCloudSyncError('');
+    setCloudSyncStatus('syncing');
+    try {
+      const info = await testCloudSyncRepo(cloudSyncConfig);
+      const nextCfg = {
+        ...cloudSyncConfig,
+        enabled: true,
+        repo: info.fullName,
+        branch: cloudSyncConfig.branch?.trim() || info.defaultBranch || 'main',
+      };
+      setCloudSyncConfig(nextCfg);
+      await runCloudSync({ mode: 'auto', overrideConfig: nextCfg, silent: false });
+    } catch (err) {
+      setCloudSyncStatus('error');
+      setCloudSyncError(err?.message || 'No se pudo conectar el repositorio.');
+    }
+  };
+
+  const handlePairCloudWithCode = async (parsedConfig) => {
+    const info = await testCloudSyncRepo(parsedConfig);
+    const nextCfg = {
+      ...parsedConfig,
+      enabled: true,
+      repo: info.fullName,
+      branch: parsedConfig.branch || info.defaultBranch || 'main',
+    };
+    setCloudSyncConfig(nextCfg);
+    // Reset local dirty/sha so newly paired device pulls cloud data cleanly
+    setCloudSyncMeta({
+      lastSyncedAt: null,
+      lastSyncedSha: null,
+      localDirtyAt: null,
+    });
+    cloudSyncRef.current.meta = {
+      lastSyncedAt: null,
+      lastSyncedSha: null,
+      localDirtyAt: null,
+    };
+    await runCloudSync({ mode: 'auto', overrideConfig: nextCfg, silent: false });
+  };
+
+  const handleDisconnectCloudSync = () => {
+    setCloudSyncConfig((prev) => ({ ...prev, enabled: false }));
+    setCloudSyncStatus('idle');
+    setCloudSyncError('');
+    setCloudSyncMessage('Sincronización desconectada. Tus datos locales siguen intactos.');
+    setCloudConflict(null);
+  };
+
+  // Watch all domain states to mark local dirty & schedule debounced auto-push
+  useEffect(() => {
+    if (!didMountSyncRef.current) {
+      didMountSyncRef.current = true;
+      return;
+    }
+    if (applyingRemoteRef.current) {
+      applyingRemoteRef.current = false;
+      return;
+    }
+    const dirtyAt = new Date().toISOString();
+    setCloudSyncMeta((prev) => ({ ...prev, localDirtyAt: dirtyAt }));
+    if (
+      cloudSyncConfig?.enabled &&
+      cloudSyncConfig?.autoSync !== false &&
+      cloudSyncConfig?.token
+    ) {
+      setCloudSyncStatus((cur) => (cur === 'syncing' ? cur : 'pending'));
+      const timer = window.setTimeout(() => {
+        cloudSyncRef.current.runCloudSync({ mode: 'auto', silent: true });
+      }, 3500);
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    finance,
+    home,
+    workPulse,
+    habits,
+    planning,
+    exams,
+    weeklyReviews,
+    cultureArchive,
+    nightJournal,
+    projects,
+    radarEvents,
+    trainingLogs,
+    mindNodes,
+    financeCategories,
+    paymentMethods,
+    trainingTaxonomy,
+    mindCategories,
+    obsidianNodePositions,
+  ]);
+
+  // Auto-pull on startup, returning to tab/app, or coming back online
+  useEffect(() => {
+    if (
+      !cloudSyncConfig?.enabled ||
+      cloudSyncConfig?.autoSync === false ||
+      !cloudSyncConfig?.token
+    ) {
+      return;
+    }
+
+    const triggerCheck = () => {
+      const now = Date.now();
+      if (now - lastAutoPullRef.current < 15000) return;
+      lastAutoPullRef.current = now;
+      cloudSyncRef.current.runCloudSync({ mode: 'auto', silent: true });
+    };
+
+    triggerCheck();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerCheck();
+    };
+    window.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', triggerCheck);
+    return () => {
+      window.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', triggerCheck);
+    };
+  }, [
+    cloudSyncConfig?.enabled,
+    cloudSyncConfig?.autoSync,
+    cloudSyncConfig?.token,
+    cloudSyncConfig?.repo,
+  ]);
+
   const handleResetAllData = () => {
     setFinance(createInitialFinance());
     setHome(createInitialHome());
@@ -996,6 +1328,27 @@ export default function App() {
     lastMessage: obsidianMessage,
   };
 
+  const cloudSyncStateObj = {
+    enabled: Boolean(cloudSyncConfig?.enabled && cloudSyncConfig?.token),
+    status: cloudSyncStatus,
+    lastSyncedAt: cloudSyncMeta?.lastSyncedAt || null,
+    error: cloudSyncError,
+    lastMessage: cloudSyncMessage,
+    conflict: cloudConflict,
+  };
+
+  const handleQuickCloudSyncClick = () => {
+    if (
+      !cloudSyncStateObj.enabled ||
+      cloudSyncStatus === 'error' ||
+      cloudSyncStatus === 'conflict'
+    ) {
+      handleNavigate('ajustes', 'general');
+      return;
+    }
+    runCloudSync({ mode: 'auto', silent: false });
+  };
+
   return (
     <div className="min-h-dvh bg-[#000000] text-zinc-100">
       <Navigation
@@ -1005,6 +1358,8 @@ export default function App() {
         activePulseElapsed={activePulseElapsed}
         collapsed={Boolean(sidebarCollapsed)}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        cloudSync={cloudSyncStateObj}
+        onCloudSyncClick={handleQuickCloudSyncClick}
       />
 
       {/* Main Content Area */}
@@ -1130,6 +1485,15 @@ export default function App() {
               onSyncObsidianGitHub={() => handleSyncObsidianGitHub(false)}
               onPickLocalObsidianVault={handlePickLocalObsidianVault}
               onDisconnectObsidian={handleDisconnectObsidian}
+              cloudSyncConfig={cloudSyncConfig}
+              setCloudSyncConfig={setCloudSyncConfig}
+              cloudSyncState={cloudSyncStateObj}
+              onConnectCloudSync={handleConnectCloudSync}
+              onSyncCloudNow={() => runCloudSync({ mode: 'auto', silent: false })}
+              onForcePushCloud={() => runCloudSync({ mode: 'push', silent: false })}
+              onForcePullCloud={() => runCloudSync({ mode: 'pull', silent: false })}
+              onDisconnectCloudSync={handleDisconnectCloudSync}
+              onPairCloudWithCode={handlePairCloudWithCode}
               onExportFullBackup={handleExportFullBackup}
               onRestoreFullBackup={handleRestoreFullBackup}
               onResetAllData={handleResetAllData}

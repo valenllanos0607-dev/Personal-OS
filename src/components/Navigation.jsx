@@ -1,14 +1,18 @@
 import {
   Activity,
   Brain,
+  Cloud,
+  CloudOff,
   LayoutGrid,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   Settings,
   Target,
   Timer,
   Wallet,
 } from 'lucide-react';
+import { formatTimeHHMM } from '../utils/marketData.js';
 
 export const NAV_ITEMS = [
   { id: 'home', label: 'Home', icon: LayoutGrid },
@@ -50,11 +54,30 @@ export default function Navigation({
   activePulseElapsed = 0,
   collapsed = false,
   onToggleCollapse,
+  cloudSync = null,
+  onCloudSyncClick,
 }) {
   const isSettingsActive = activeTab === 'ajustes';
   const pulseBadge = activePulseState
     ? PULSE_BADGE_STYLES[activePulseState] || PULSE_BADGE_STYLES.trabajo
     : null;
+
+  const isCloudEnabled = Boolean(cloudSync?.enabled);
+  const isCloudSyncing = cloudSync?.status === 'syncing';
+  const isCloudAlert =
+    cloudSync?.status === 'error' || cloudSync?.status === 'conflict';
+  const isCloudPending = cloudSync?.status === 'pending';
+  const cloudTitle = !isCloudEnabled
+    ? 'Configurar sincronización PC ↔ Celular'
+    : isCloudSyncing
+    ? 'Sincronizando con la nube...'
+    : isCloudAlert
+    ? cloudSync?.error || 'Revisar sincronización'
+    : isCloudPending
+    ? 'Cambios pendientes · Tocá para sincronizar'
+    : cloudSync?.lastSyncedAt
+    ? `Sincronizado ${formatTimeHHMM(cloudSync.lastSyncedAt)} · Tocá para actualizar`
+    : 'Sincronizar ahora';
 
   return (
     <>
@@ -151,7 +174,7 @@ export default function Navigation({
           </nav>
         </div>
 
-        {/* Bottom sidebar: Live WorkPulse + Ajustes */}
+        {/* Bottom sidebar: Live WorkPulse + Cloud Sync + Ajustes */}
         <div className="space-y-2 px-0.5">
           {pulseBadge && (
             <button
@@ -171,6 +194,64 @@ export default function Navigation({
               {!collapsed && (
                 <span className="mono-num text-xs font-medium">
                   {formatElapsedShort(activePulseElapsed)}
+                </span>
+              )}
+            </button>
+          )}
+
+          {onCloudSyncClick && (
+            <button
+              type="button"
+              onClick={onCloudSyncClick}
+              title={cloudTitle}
+              aria-label={cloudTitle}
+              className={`w-full flex items-center rounded-xl border text-xs transition-colors cursor-pointer ${
+                collapsed
+                  ? 'justify-center p-2.5'
+                  : 'justify-between px-3 py-2'
+              } ${
+                isCloudAlert
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  : isCloudEnabled
+                  ? isCloudPending
+                    ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+                    : 'border-[#1E1E26] bg-[#0B0B0E] text-zinc-300 hover:border-zinc-600 hover:text-white'
+                  : 'border-transparent bg-transparent text-zinc-500 hover:bg-[#0C0C0E] hover:text-zinc-300'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                {isCloudSyncing ? (
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
+                ) : isCloudEnabled ? (
+                  <Cloud
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isCloudAlert
+                        ? 'text-rose-400'
+                        : isCloudPending
+                        ? 'text-amber-400'
+                        : 'text-emerald-400'
+                    }`}
+                  />
+                ) : (
+                  <CloudOff className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                )}
+                {!collapsed && (
+                  <span className="truncate">
+                    {!isCloudEnabled
+                      ? 'Sync nube'
+                      : isCloudSyncing
+                      ? 'Sincronizando...'
+                      : isCloudAlert
+                      ? 'Error sync'
+                      : isCloudPending
+                      ? 'Guardando...'
+                      : 'Sincronizado'}
+                  </span>
+                )}
+              </span>
+              {!collapsed && isCloudEnabled && cloudSync?.lastSyncedAt && !isCloudSyncing && !isCloudAlert && (
+                <span className="mono-num text-[10px] text-zinc-500 shrink-0">
+                  {formatTimeHHMM(cloudSync.lastSyncedAt)}
                 </span>
               )}
             </button>
@@ -224,6 +305,31 @@ export default function Navigation({
             >
               <Timer className="h-3 w-3 animate-pulse" />
               {formatElapsedShort(activePulseElapsed)}
+            </button>
+          )}
+          {onCloudSyncClick && (
+            <button
+              type="button"
+              onClick={onCloudSyncClick}
+              title={cloudTitle}
+              aria-label={cloudTitle}
+              className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
+                isCloudAlert
+                  ? 'border-rose-500/35 bg-rose-500/10 text-rose-300'
+                  : isCloudEnabled
+                  ? isCloudPending
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                    : 'border-[#1E1E24] bg-[#0C0C0E] text-emerald-400'
+                  : 'border-[#1E1E24] bg-[#0C0C0E] text-zinc-500'
+              }`}
+            >
+              {isCloudSyncing ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : isCloudEnabled ? (
+                <Cloud className="h-3.5 w-3.5" />
+              ) : (
+                <CloudOff className="h-3.5 w-3.5" />
+              )}
             </button>
           )}
           <button
