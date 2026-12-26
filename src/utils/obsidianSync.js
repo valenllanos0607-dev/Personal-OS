@@ -193,7 +193,7 @@ export async function saveNoteToGitHub(
 
   const attemptPut = async (targetSha) => {
     const body = {
-      message: message || `Personal OS: actualizar ${path}`,
+      message: message || `Opus: actualizar ${path}`,
       content: utf8ToBase64(content),
       branch,
     };
@@ -270,7 +270,7 @@ export async function deleteNoteFromGitHub(config, { path, sha, message }) {
     method: 'DELETE',
     headers,
     body: JSON.stringify({
-      message: message || `Personal OS: eliminar ${path}`,
+      message: message || `Opus: eliminar ${path}`,
       sha: effectiveSha,
       branch,
     }),

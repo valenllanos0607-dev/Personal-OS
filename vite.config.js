@@ -10,14 +10,14 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon-192.png', 'icon-512.png'],
+      includeAssets: ['favicon.png', 'icon-192.png', 'icon-512.png'],
       workbox: {
         importScripts: ['share-target-sw.js'],
       },
       manifest: {
-        name: 'Personal OS',
-        short_name: 'Personal OS',
-        description: 'Personal OS All-in-One',
+        name: 'Opus',
+        short_name: 'Opus',
+        description: 'Opus',
         display: 'standalone',
         theme_color: '#000000',
         background_color: '#000000',

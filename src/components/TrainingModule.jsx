@@ -379,7 +379,7 @@ export default function TrainingModule({
       ].join(',')
     );
     downloadFile(
-      `personal-os-nutricion-${todayISO}.csv`,
+      `opus-nutricion-${todayISO}.csv`,
       [header, ...lines].join('\n'),
       'text/csv;charset=utf-8'
     );
@@ -405,7 +405,7 @@ export default function TrainingModule({
         macrosHit: Boolean(r.macrosHit),
       }));
     downloadFile(
-      `personal-os-nutricion-${todayISO}.json`,
+      `opus-nutricion-${todayISO}.json`,
       JSON.stringify(rows, null, 2),
       'application/json;charset=utf-8'
     );
@@ -441,7 +441,7 @@ export default function TrainingModule({
       }
     }
     downloadFile(
-      `personal-os-entrenos-${todayISO}.csv`,
+      `opus-entrenos-${todayISO}.csv`,
       [header, ...lines].join('\n'),
       'text/csv;charset=utf-8'
     );
@@ -453,7 +453,7 @@ export default function TrainingModule({
       .filter((r) => r.sessions.length > 0)
       .sort((a, b) => a.date.localeCompare(b.date));
     downloadFile(
-      `personal-os-entrenos-${todayISO}.json`,
+      `opus-entrenos-${todayISO}.json`,
       JSON.stringify(rows, null, 2),
       'application/json;charset=utf-8'
     );

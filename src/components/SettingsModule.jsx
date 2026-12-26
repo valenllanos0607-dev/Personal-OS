@@ -485,7 +485,7 @@ export default function SettingsModule({
         if (ok) {
           showNotice('Backup completo restaurado correctamente.');
         } else {
-          showNotice('El archivo no tiene el formato de backup de Personal OS.', 'error');
+          showNotice('El archivo no tiene el formato de backup de Opus.', 'error');
         }
       } catch {
         showNotice('No se pudo leer el archivo JSON.', 'error');
@@ -1654,7 +1654,7 @@ export default function SettingsModule({
           <section className="surface-card p-5 space-y-4">
             <div>
               <h2 className="text-sm font-medium text-zinc-100">
-                Backup completo de Personal OS
+                Backup completo de Opus
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
                 Exportá toda la app (Finanzas, Hábitos, Matriz, Entreno, Mente y
@@ -1677,7 +1677,7 @@ export default function SettingsModule({
                 onClick={() => {
                   const data = onExportFullBackup();
                   downloadFile(
-                    `personal-os-backup-${getTodayISO()}.json`,
+                    `opus-backup-${getTodayISO()}.json`,
                     JSON.stringify(data, null, 2),
                     'application/json;charset=utf-8'
                   );

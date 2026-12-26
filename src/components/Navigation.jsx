@@ -60,16 +60,11 @@ export default function Navigation({
           {/* Brand */}
           <div className="flex items-center gap-2.5 px-2.5">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-black font-semibold text-sm tracking-tight">
-              P
+              O
             </div>
-            <div>
-              <p className="font-title text-lg text-zinc-100 leading-none">
-                Personal OS
-              </p>
-              <p className="text-[11px] text-zinc-500 mt-1 leading-none">
-                Centro personal
-              </p>
-            </div>
+            <p className="font-title text-xl text-zinc-100 leading-none">
+              Opus
+            </p>
           </div>
 
           {/* Nav Links */}
@@ -147,10 +142,10 @@ export default function Navigation({
           className="flex items-center gap-2"
         >
           <div className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-black font-semibold text-xs">
-            P
+            O
           </div>
           <span className="font-title text-lg text-zinc-100 leading-none">
-            Personal OS
+            Opus
           </span>
         </button>
 

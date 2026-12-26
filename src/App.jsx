@@ -292,7 +292,7 @@ export default function App() {
         path: node.path,
         content: markdown,
         sha: node.sha,
-        message: `Personal OS: actualizar ${node.title}`,
+        message: `Opus: actualizar ${node.title}`,
       });
       updatedSha = res.sha;
     }
@@ -344,7 +344,7 @@ export default function App() {
         path: relativePath,
         content: markdown,
         sha: null,
-        message: `Personal OS: crear ${relativePath}`,
+        message: `Opus: crear ${relativePath}`,
       });
       savedSha = res.sha;
     }
@@ -373,7 +373,7 @@ export default function App() {
       await deleteNoteFromGitHub(obsidianConfig, {
         path: node.path,
         sha: node.sha,
-        message: `Personal OS: eliminar ${node.path}`,
+        message: `Opus: eliminar ${node.path}`,
       });
     }
     setObsidianFiles((prev) => prev.filter((f) => f.path !== node.path));
@@ -589,7 +589,7 @@ export default function App() {
 
   // Full backup & reset handlers for Settings
   const handleExportFullBackup = () => ({
-    app: 'Personal OS',
+    app: 'Opus',
     version: 4,
     exportedAt: new Date().toISOString(),
     data: {
