@@ -18,6 +18,9 @@ import {
 } from 'lucide-react';
 import {
   Area,
+  Bar,
+  BarChart,
+  Cell,
   ComposedChart,
   Line,
   ResponsiveContainer,
@@ -52,6 +55,10 @@ import {
   parseSmartSpreadsheet,
   parseUploadedFile,
 } from '../utils/macroFactorImporter.js';
+import {
+  computeSessionLoad,
+  computeWeeklyLoadMetrics,
+} from '../utils/trainingLoad.js';
 
 const RPE_SCALE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
@@ -91,6 +98,27 @@ function WeightTooltip({ active, payload }) {
             {row.sessionsLabel}
           </p>
         )}
+      </div>
+    </div>
+  );
+}
+
+function LoadTooltip({ active, payload }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const row = payload[0]?.payload;
+  if (!row) return null;
+
+  return (
+    <div className="rounded-xl border border-[#26262C] bg-[#0C0C0E]/95 px-3 py-2 shadow-2xl backdrop-blur-md text-xs">
+      <p className="text-zinc-400 mb-1">{formatShortDate(row.date)}</p>
+      <div className="space-y-0.5">
+        <p className="mono-num font-medium text-white">
+          {row.load.toLocaleString('es-AR')} sRPE
+        </p>
+        <p className="mono-num text-[11px] text-zinc-400">
+          {row.sessionsCount} {row.sessionsCount === 1 ? 'turno' : 'turnos'} ·{' '}
+          {row.minutes}m
+        </p>
       </div>
     </div>
   );
@@ -588,6 +616,11 @@ export default function TrainingModule({
       },
     };
   }, [trainingLogs, trainingTaxonomy]);
+
+  const loadMetrics = useMemo(
+    () => computeWeeklyLoadMetrics(trainingLogs),
+    [trainingLogs]
+  );
 
   const contextType = activeSubcategory?.contextType || 'none';
 
@@ -1503,6 +1536,124 @@ export default function TrainingModule({
         </div>
       </section>
 
+      {/* Weekly Load & Fatigue Index (sRPE ACWR + 7d Bar Chart) */}
+      <section className="surface-card p-5 space-y-4">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h2 className="text-base text-zinc-100 leading-tight">
+              Carga y fatiga semanal
+            </h2>
+            <p className="text-xs text-zinc-500 mt-0.5">
+              {loadMetrics.status.hint}
+            </p>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1.5 self-start rounded-full border px-2.5 py-1 text-[11px] font-medium ${loadMetrics.status.badgeClass}`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${loadMetrics.status.dotClass}`}
+            />
+            <span>{loadMetrics.status.label}</span>
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div className="rounded-xl border border-[#1A1A22] bg-[#08080A] px-3.5 py-2.5">
+            <p className="text-[11px] text-zinc-500">Carga 7 días</p>
+            <p className="mono-num text-lg font-semibold text-white mt-0.5">
+              {loadMetrics.acuteLoad.toLocaleString('es-AR')}{' '}
+              <span className="text-[11px] font-normal text-zinc-500">
+                sRPE
+              </span>
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#1A1A22] bg-[#08080A] px-3.5 py-2.5">
+            <p className="text-[11px] text-zinc-500">vs. Prom. 4 sem.</p>
+            <div className="mt-0.5 flex items-baseline gap-1.5">
+              <p
+                className={`mono-num text-lg font-semibold ${
+                  loadMetrics.status.id === 'high'
+                    ? 'text-rose-300'
+                    : loadMetrics.status.id === 'low'
+                    ? 'text-sky-300'
+                    : 'text-emerald-300'
+                }`}
+              >
+                {loadMetrics.hasBaseline
+                  ? `${loadMetrics.deltaPct >= 0 ? '+' : ''}${loadMetrics.deltaPct}%`
+                  : 'Base'}
+              </p>
+              {loadMetrics.hasBaseline && (
+                <span className="mono-num text-[11px] text-zinc-500">
+                  ({String(loadMetrics.acwr).replace('.', ',')}x)
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="col-span-2 sm:col-span-1 rounded-xl border border-[#1A1A22] bg-[#08080A] px-3.5 py-2.5">
+            <p className="text-[11px] text-zinc-500">Promedio semanal (4s)</p>
+            <p className="mono-num text-lg font-semibold text-zinc-200 mt-0.5">
+              {loadMetrics.chronicWeeklyAvg.toLocaleString('es-AR')}{' '}
+              <span className="text-[11px] font-normal text-zinc-500">
+                sRPE
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {/* Mini 7-day sRPE Bar Chart */}
+        <div className="h-[130px] w-full pt-1">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={loadMetrics.dailyBars}
+              margin={{ top: 6, right: 4, left: -24, bottom: 0 }}
+            >
+              <XAxis
+                dataKey="label"
+                axisLine={false}
+                tickLine={false}
+                tick={{
+                  fill: '#71717a',
+                  fontSize: 11,
+                  fontFamily: 'var(--font-mono)',
+                }}
+              />
+              <YAxis
+                axisLine={false}
+                tickLine={false}
+                tick={{
+                  fill: '#52525b',
+                  fontSize: 10,
+                  fontFamily: 'var(--font-mono)',
+                }}
+                width={48}
+              />
+              <Tooltip
+                content={<LoadTooltip />}
+                cursor={{ fill: 'rgba(255,255,255,0.04)' }}
+              />
+              <Bar dataKey="load" radius={[6, 6, 0, 0]} maxBarSize={32}>
+                {loadMetrics.dailyBars.map((entry) => (
+                  <Cell
+                    key={entry.date}
+                    fill={
+                      entry.load === 0
+                        ? '#1C1C22'
+                        : entry.isToday
+                        ? loadMetrics.status.barColor
+                        : '#D4D4D8'
+                    }
+                    fillOpacity={entry.load === 0 ? 0.6 : entry.isToday ? 0.95 : 0.72}
+                  />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
       {/* Expandable Multi-Session History */}
       <section className="surface-card overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#16161A]">
@@ -1610,15 +1761,22 @@ export default function TrainingModule({
                                     />
                                     {formatSessionTag(s, trainingTaxonomy)}
                                   </span>
-                                  {s.rpe && (
-                                    <span
-                                      className={`mono-num rounded-md border px-1.5 py-0.5 text-[10px] ${getRpeBadgeClass(
-                                        s.rpe
-                                      )}`}
-                                    >
-                                      RPE {s.rpe}/10
-                                    </span>
-                                  )}
+                                  <div className="flex items-center gap-1.5">
+                                    {computeSessionLoad(s) > 0 && (
+                                      <span className="mono-num rounded-md border border-[#24242C] bg-[#121216] px-1.5 py-0.5 text-[10px] text-zinc-300">
+                                        {computeSessionLoad(s)} sRPE
+                                      </span>
+                                    )}
+                                    {s.rpe && (
+                                      <span
+                                        className={`mono-num rounded-md border px-1.5 py-0.5 text-[10px] ${getRpeBadgeClass(
+                                          s.rpe
+                                        )}`}
+                                      >
+                                        RPE {s.rpe}/10
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                                 <p className="text-xs text-zinc-400 leading-relaxed whitespace-pre-wrap">
                                   {s.notes?.trim()

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Coffee,
+  GraduationCap,
   StopCircle,
   Target,
   Timer,
@@ -32,6 +33,7 @@ import {
   parseLocalISO,
   toLocalISO,
 } from '../utils/storage.js';
+import { getSortedActiveExams } from '../utils/exams.js';
 
 export const WORKPULSE_STATES = {
   trabajo: {
@@ -145,11 +147,21 @@ export default function WorkPulseSection({
   onSwitchState,
   onStopAll,
   onDeleteLog,
+  exams = [],
+  selectedExamId = '',
+  onSelectExam,
 }) {
   const todayISO = getTodayISO();
   const [pulseTab, setPulseTab] = useState('focus');
   const [selectedDayISO, setSelectedDayISO] = useState(todayISO);
   const [calMonthOffset, setCalMonthOffset] = useState(0);
+
+  const activeExams = useMemo(() => getSortedActiveExams(exams), [exams]);
+  const examMap = useMemo(() => {
+    const map = {};
+    for (const ex of exams || []) map[ex.id] = ex;
+    return map;
+  }, [exams]);
 
   const active = workPulse?.active || null;
   const activeElapsedSec = active
@@ -157,6 +169,11 @@ export default function WorkPulseSection({
     : 0;
   const clock = formatHHMMSS(activeElapsedSec);
   const activeMeta = active ? WORKPULSE_STATES[active.state] : null;
+  const currentExamId =
+    active?.state === 'trabajo'
+      ? active.examId || ''
+      : selectedExamId || '';
+  const currentExam = currentExamId ? examMap[currentExamId] : null;
 
   // Combine saved logs + currently running session (for live stats/day totals)
   const effectiveLogs = useMemo(() => {
@@ -165,6 +182,7 @@ export default function WorkPulseSection({
       base.push({
         id: '__live__',
         state: active.state,
+        examId: active.examId || null,
         date: toLocalISO(new Date(active.startedAt)),
         startedAt: active.startedAt,
         endedAt: nowMs,
@@ -373,7 +391,37 @@ export default function WorkPulseSection({
                 :{clock.ss}
               </span>
             </div>
+
+            {active?.state === 'trabajo' && currentExam && (
+              <p className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-300">
+                <GraduationCap className="h-3 w-3" />
+                <span>Sumando a {currentExam.subject}</span>
+              </p>
+            )}
           </div>
+
+          {/* Discreet Optional Exam / Subject Tag Selector */}
+          {activeExams.length > 0 && onSelectExam && (
+            <div className="mx-auto max-w-lg flex items-center justify-between gap-2.5 rounded-xl border border-[#1B1B22] bg-[#08080B] px-3.5 py-2">
+              <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400 shrink-0">
+                <GraduationCap className="h-3.5 w-3.5 text-zinc-500" />
+                <span>Etiquetar foco</span>
+              </span>
+              <select
+                aria-label="Materia o examen para WorkPulse"
+                value={currentExamId}
+                onChange={(e) => onSelectExam(e.target.value)}
+                className="min-w-0 max-w-[230px] truncate rounded-lg border border-[#24242E] bg-[#101014] px-2.5 py-1 text-xs text-zinc-200 outline-none focus:border-zinc-500 cursor-pointer"
+              >
+                <option value="">Foco general (sin materia)</option>
+                {activeExams.map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    {ex.subject} ({ex.type})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* 3 State Cards (WorkPulse workflow) */}
           <div className="mx-auto max-w-lg space-y-2.5">
@@ -564,8 +612,14 @@ export default function WorkPulseSection({
                     <div className="flex items-center gap-3 min-w-0">
                       <span className={`h-2 w-2 rounded-full shrink-0 ${meta.dotClass}`} />
                       <div className="min-w-0">
-                        <p className="text-xs font-medium text-zinc-200 flex items-center gap-2">
+                        <p className="text-xs font-medium text-zinc-200 flex flex-wrap items-center gap-1.5">
                           <span>{meta.shortLabel}</span>
+                          {item.examId && examMap[item.examId] && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-[#262630] bg-[#14141A] px-1.5 py-0.5 text-[10px] font-normal text-zinc-300">
+                              <GraduationCap className="h-2.5 w-2.5 text-sky-400" />
+                              {examMap[item.examId].subject}
+                            </span>
+                          )}
                           {item.isLive && (
                             <span className="text-[10px] text-emerald-400">
                               · En curso

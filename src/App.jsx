@@ -7,9 +7,11 @@ import TrainingModule from './components/TrainingModule.jsx';
 import MindModule from './components/MindModule.jsx';
 import SettingsModule from './components/SettingsModule.jsx';
 import VoiceCopilot from './components/VoiceCopilot.jsx';
+import WeeklyReviewModal from './components/WeeklyReviewModal.jsx';
 import {
   FINANCE_CATEGORIES,
   MIND_CATEGORIES,
+  createInitialExams,
   createInitialFinance,
   createInitialHabits,
   createInitialHome,
@@ -104,6 +106,15 @@ export default function App() {
     'pos_mind_v1',
     createInitialMind
   );
+  const [exams, setExams] = useLocalStorage(
+    'pos_exams_v1',
+    createInitialExams
+  );
+  const [weeklyReviews, setWeeklyReviews] = useLocalStorage(
+    'pos_weekly_reviews_v1',
+    []
+  );
+  const [showWeeklyReview, setShowWeeklyReview] = useState(false);
 
   // Persistent customizable taxonomies
   const [financeCategories, setFinanceCategories] = useLocalStorage(
@@ -519,6 +530,47 @@ export default function App() {
     setStoredTab(tab);
   };
 
+  const handleSaveWeeklyReviewToObsidian = async ({
+    path,
+    markdown,
+    dateISO,
+  }) => {
+    const existing = obsidianFiles.find((f) => f.path === path);
+    let savedSha = existing?.sha || null;
+
+    if ((obsidianConfig?.mode || 'github') === 'local') {
+      if (!localDirHandleRef.current) {
+        throw new Error(
+          'Re-seleccioná tu carpeta local del Vault en Ajustes → Mente / Obsidian para guardar la revisión.'
+        );
+      }
+      const res = await writeNoteToLocalVault(
+        localDirHandleRef.current,
+        path,
+        markdown
+      );
+      savedSha = res.sha;
+    } else {
+      const res = await saveNoteToGitHub(obsidianConfig, {
+        path,
+        content: markdown,
+        sha: existing?.sha || null,
+        message: `Opus: revisión semanal ${dateISO}`,
+      });
+      savedSha = res.sha;
+    }
+
+    setObsidianFiles((prev) => [
+      ...prev.filter((f) => f.path !== path),
+      { path, sha: savedSha, content: markdown },
+    ]);
+    setObsidianMeta((prev) => ({
+      ...prev,
+      syncedAt: new Date().toISOString(),
+    }));
+    setToast(`Revisión semanal guardada en Obsidian (${path}).`);
+  };
+
   // WorkPulse state transitions
   const commitActiveInterval = (prev, now) => {
     if (!prev?.active) return prev?.logs || [];
@@ -530,6 +582,8 @@ export default function App() {
     const newEntry = {
       id: createId('wp'),
       state: prev.active.state,
+      examId:
+        prev.active.state === 'trabajo' ? prev.active.examId || null : null,
       date: toLocalISO(new Date(prev.active.startedAt)),
       startedAt: prev.active.startedAt,
       endedAt: now,
@@ -538,17 +592,80 @@ export default function App() {
     return [...(prev.logs || []), newEntry];
   };
 
-  const handleSwitchWorkState = (nextState) => {
+  const handleSwitchWorkState = (nextState, overrideExamId) => {
     const now = Date.now();
     setNowMs(now);
     setWorkPulse((prev) => {
-      if (prev?.active?.state === nextState) return prev;
+      const chosenExamId =
+        overrideExamId !== undefined
+          ? overrideExamId || null
+          : prev?.selectedExamId || null;
+
+      if (
+        prev?.active?.state === nextState &&
+        (nextState !== 'trabajo' ||
+          (prev.active.examId || null) === chosenExamId)
+      ) {
+        return prev;
+      }
       const nextLogs = commitActiveInterval(prev, now);
       return {
-        active: { state: nextState, startedAt: now },
+        ...prev,
+        selectedExamId: chosenExamId,
+        active: {
+          state: nextState,
+          startedAt: now,
+          examId: nextState === 'trabajo' ? chosenExamId : null,
+        },
         logs: nextLogs,
       };
     });
+  };
+
+  const handleSelectWorkExam = (nextExamId) => {
+    const normalized = nextExamId || null;
+    const now = Date.now();
+    setNowMs(now);
+    setWorkPulse((prev) => {
+      if (prev?.active?.state === 'trabajo') {
+        if ((prev.active.examId || null) === normalized) return prev;
+        const elapsed = Math.floor((now - prev.active.startedAt) / 1000);
+        if (elapsed >= 2) {
+          const nextLogs = commitActiveInterval(prev, now);
+          return {
+            ...prev,
+            selectedExamId: normalized,
+            active: {
+              state: 'trabajo',
+              startedAt: now,
+              examId: normalized,
+            },
+            logs: nextLogs,
+          };
+        }
+        return {
+          ...prev,
+          selectedExamId: normalized,
+          active: {
+            ...prev.active,
+            examId: normalized,
+          },
+        };
+      }
+      return {
+        ...prev,
+        selectedExamId: normalized,
+      };
+    });
+  };
+
+  const handleStartStudyExam = (examId) => {
+    handleSwitchWorkState('trabajo', examId);
+    setStoredTab('home');
+    const exam = (exams || []).find((e) => e.id === examId);
+    if (exam) {
+      setToast(`Foco iniciado para ${exam.subject}.`);
+    }
   };
 
   const handleStopWorkPulse = () => {
@@ -558,6 +675,7 @@ export default function App() {
       if (!prev?.active) return prev;
       const nextLogs = commitActiveInterval(prev, now);
       return {
+        ...prev,
         active: null,
         logs: nextLogs,
       };
@@ -590,7 +708,7 @@ export default function App() {
   // Full backup & reset handlers for Settings
   const handleExportFullBackup = () => ({
     app: 'Opus',
-    version: 4,
+    version: 5,
     exportedAt: new Date().toISOString(),
     data: {
       finance,
@@ -598,6 +716,8 @@ export default function App() {
       workPulse,
       habits,
       planning,
+      exams,
+      weeklyReviews,
       trainingLogs,
       mindNodes,
       financeCategories,
@@ -616,6 +736,8 @@ export default function App() {
     if (d.workPulse) setWorkPulse(d.workPulse);
     if (Array.isArray(d.habits)) setHabits(d.habits);
     if (Array.isArray(d.planning)) setPlanning(d.planning);
+    if (Array.isArray(d.exams)) setExams(d.exams);
+    if (Array.isArray(d.weeklyReviews)) setWeeklyReviews(d.weeklyReviews);
     if (d.trainingLogs) setTrainingLogs(d.trainingLogs);
     if (Array.isArray(d.mindNodes)) setMindNodes(d.mindNodes);
     if (d.financeCategories) setFinanceCategories(d.financeCategories);
@@ -640,6 +762,8 @@ export default function App() {
     setWorkPulse(createInitialWorkPulse());
     setHabits(createInitialHabits());
     setPlanning(createInitialPlanning());
+    setExams(createInitialExams());
+    setWeeklyReviews([]);
     setTrainingLogs(createInitialTraining());
     setMindNodes(createInitialMind());
     setFinanceCategories(FINANCE_CATEGORIES);
@@ -821,6 +945,10 @@ export default function App() {
               onSwitchWorkState={handleSwitchWorkState}
               onStopWorkPulse={handleStopWorkPulse}
               onDeleteWorkLog={handleDeleteWorkLog}
+              selectedExamId={workPulse?.selectedExamId || ''}
+              onSelectWorkExam={handleSelectWorkExam}
+              onStartStudyExam={handleStartStudyExam}
+              exams={exams}
               habits={habits}
               onToggleHabitToday={handleToggleHabitToday}
               trainingLogs={trainingLogs}
@@ -828,6 +956,7 @@ export default function App() {
               finance={finance}
               planning={planning}
               onNavigate={handleNavigate}
+              onOpenWeeklyReview={() => setShowWeeklyReview(true)}
             />
           )}
 
@@ -851,6 +980,11 @@ export default function App() {
               setHabits={setHabits}
               planning={planning}
               setPlanning={setPlanning}
+              exams={exams}
+              setExams={setExams}
+              workPulse={workPulse}
+              nowMs={nowMs}
+              onStartStudyExam={handleStartStudyExam}
             />
           )}
 
@@ -918,6 +1052,22 @@ export default function App() {
           {toast}
         </div>
       )}
+
+      {/* Weekly Review ("Ritual de Domingo") Modal */}
+      <WeeklyReviewModal
+        isOpen={showWeeklyReview}
+        onClose={() => setShowWeeklyReview(false)}
+        workPulse={workPulse}
+        nowMs={nowMs}
+        finance={finance}
+        habits={habits}
+        trainingLogs={trainingLogs}
+        obsidianConnected={Boolean(obsidianMeta?.connected)}
+        obsidianFolders={obsidianGraph ? obsidianGraph.folders : []}
+        onSaveToObsidian={handleSaveWeeklyReviewToObsidian}
+        weeklyReviews={weeklyReviews}
+        setWeeklyReviews={setWeeklyReviews}
+      />
 
       {/* Voice Copilot Floating Button & Sheet */}
       <VoiceCopilot

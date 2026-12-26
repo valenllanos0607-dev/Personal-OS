@@ -1,5 +1,7 @@
 import HabitsModule from './HabitsModule.jsx';
 import PlanningModule from './PlanningModule.jsx';
+import ExamsSection from './ExamsSection.jsx';
+import { getSortedActiveExams } from '../utils/exams.js';
 import { getTodayISO } from '../utils/storage.js';
 
 const FOCUS_TABS = [
@@ -14,6 +16,11 @@ export default function FocusModule({
   setHabits,
   planning,
   setPlanning,
+  exams = [],
+  setExams,
+  workPulse,
+  nowMs,
+  onStartStudyExam,
 }) {
   const todayISO = getTodayISO();
   const habitsDoneToday = habits.filter((h) =>
@@ -22,6 +29,7 @@ export default function FocusModule({
   const urgentPending = planning.filter(
     (t) => t.quadrant === 'do' && !t.done
   ).length;
+  const activeExamsCount = getSortedActiveExams(exams).length;
 
   return (
     <div className="space-y-5">
@@ -37,8 +45,24 @@ export default function FocusModule({
           hábitos hoy ·{' '}
           <span className="mono-num text-zinc-300">{urgentPending}</span>{' '}
           {urgentPending === 1 ? 'prioridad urgente' : 'prioridades urgentes'}
+          {activeExamsCount > 0 && (
+            <>
+              {' '}
+              · <span className="mono-num text-zinc-300">{activeExamsCount}</span>{' '}
+              {activeExamsCount === 1 ? 'examen próximo' : 'exámenes próximos'}
+            </>
+          )}
         </p>
       </header>
+
+      {/* Upcoming Exams Countdown Block */}
+      <ExamsSection
+        exams={exams}
+        setExams={setExams}
+        workPulse={workPulse}
+        nowMs={nowMs}
+        onStartStudyExam={onStartStudyExam}
+      />
 
       {/* Minimalist Underlined Sub-Tabs */}
       <div className="border-b border-[#1C1C20]">

@@ -918,3 +918,26 @@ export function createInitialMind() {
     },
   ];
 }
+
+export function createInitialExams() {
+  return [
+    {
+      id: 'exam_1',
+      subject: 'Análisis Matemático II',
+      type: 'Parcial',
+      date: offsetDaysISO(11),
+      targetHours: 15,
+      manualHours: 0,
+      completed: false,
+    },
+    {
+      id: 'exam_2',
+      subject: 'Probabilidad y Estadística',
+      type: 'Final',
+      date: offsetDaysISO(24),
+      targetHours: 20,
+      manualHours: 0,
+      completed: false,
+    },
+  ];
+}

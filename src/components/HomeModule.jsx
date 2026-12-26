@@ -4,11 +4,14 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpRight,
+  CalendarCheck2,
   Check,
   Eye,
   EyeOff,
   Flame,
+  GraduationCap,
   Pencil,
+  Play,
   Plus,
   Trash2,
   X,
@@ -20,15 +23,25 @@ import {
   getDaySessions,
 } from '../data/trainingTaxonomy.js';
 import {
+  EXAM_TYPES,
+  formatDaysCountdown,
+  formatHoursValue,
+  getExamDaysRemaining,
+  getExamStudiedHours,
+  getNearestExam,
+} from '../utils/exams.js';
+import {
   createId,
   formatARS,
   formatFullDateAR,
+  formatShortDate,
   getTodayISO,
 } from '../utils/storage.js';
 
-const DEFAULT_BLOCK_ORDER = ['workpulse', 'priorities', 'summary'];
+const DEFAULT_BLOCK_ORDER = ['exam', 'workpulse', 'priorities', 'summary'];
 
 const BLOCK_LABELS = {
+  exam: 'Próximo examen',
   workpulse: 'Deep work · WorkPulse',
   priorities: 'Prioridades de hoy',
   summary: 'Resumen diario en tiempo real',
@@ -42,6 +55,10 @@ export default function HomeModule({
   onSwitchWorkState,
   onStopWorkPulse,
   onDeleteWorkLog,
+  selectedExamId = '',
+  onSelectWorkExam,
+  onStartStudyExam,
+  exams = [],
   habits,
   onToggleHabitToday,
   trainingLogs,
@@ -49,19 +66,31 @@ export default function HomeModule({
   finance,
   planning,
   onNavigate,
+  onOpenWeeklyReview,
 }) {
   const [editingHome, setEditingHome] = useState(false);
 
   const todayISO = getTodayISO();
+  const isSunday = new Date().getDay() === 0;
   const todayFormatted = formatFullDateAR(new Date());
 
   const homeTitle = home.title || 'Centro de control';
   const homeSubtitle = home.subtitle || '';
-  const blockOrder =
+  const storedOrder =
     Array.isArray(home.blockOrder) && home.blockOrder.length > 0
       ? home.blockOrder
       : DEFAULT_BLOCK_ORDER;
+  const blockOrder = [
+    ...DEFAULT_BLOCK_ORDER.filter(
+      (id) => id === 'exam' && !storedOrder.includes(id)
+    ),
+    ...storedOrder.filter((id) => DEFAULT_BLOCK_ORDER.includes(id)),
+    ...DEFAULT_BLOCK_ORDER.filter(
+      (id) => id !== 'exam' && !storedOrder.includes(id)
+    ),
+  ];
   const hiddenBlocks = Array.isArray(home.hiddenBlocks) ? home.hiddenBlocks : [];
+  const nearestExam = getNearestExam(exams, todayISO);
 
   // Editable Home layout helpers
   const moveBlock = (blockId, direction) => {
@@ -227,6 +256,115 @@ export default function HomeModule({
       );
     };
 
+    if (blockId === 'exam') {
+      if (!nearestExam && !editingHome) return null;
+      const typeMeta = nearestExam
+        ? EXAM_TYPES[nearestExam.type] || EXAM_TYPES.Parcial
+        : EXAM_TYPES.Parcial;
+      const daysLeft = nearestExam
+        ? getExamDaysRemaining(nearestExam.date, todayISO)
+        : null;
+      const studiedHours = nearestExam
+        ? getExamStudiedHours(nearestExam, workPulse, nowMs)
+        : 0;
+      const targetHours = nearestExam
+        ? Math.max(1, Number(nearestExam.targetHours) || 1)
+        : 1;
+      const pct = Math.min(100, Math.round((studiedHours / targetHours) * 100));
+      const isUrgent = daysLeft !== null && daysLeft >= 0 && daysLeft <= 4;
+
+      return wrapEditable(
+        nearestExam ? (
+          <section
+            key="exam"
+            className="surface-card px-4 py-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#24242C] bg-[#121216] text-zinc-200">
+                <GraduationCap className="h-4 w-4" strokeWidth={1.8} />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${typeMeta.badgeClass}`}
+                  >
+                    {typeMeta.label}
+                  </span>
+                  <p className="text-sm font-medium text-zinc-100 truncate">
+                    {nearestExam.subject}
+                  </p>
+                  <span className="mono-num text-[11px] text-zinc-500">
+                    · {formatShortDate(nearestExam.date)}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`mono-num text-xs shrink-0 ${
+                      isUrgent ? 'text-amber-300 font-medium' : 'text-zinc-400'
+                    }`}
+                  >
+                    {formatDaysCountdown(daysLeft)} ·{' '}
+                    <span className="text-zinc-100 font-medium">
+                      {formatHoursValue(studiedHours)}
+                    </span>{' '}
+                    / {formatHoursValue(targetHours)} hs estudiadas
+                  </span>
+                  <div className="hidden sm:block h-1.5 flex-1 max-w-[160px] overflow-hidden rounded-full bg-[#18181E]">
+                    <div
+                      style={{ width: `${pct}%` }}
+                      className={`h-full rounded-full transition-all ${
+                        pct >= 100
+                          ? 'bg-emerald-400'
+                          : isUrgent
+                          ? 'bg-amber-400'
+                          : 'bg-white'
+                      }`}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {onStartStudyExam && (
+                <button
+                  type="button"
+                  onClick={() => onStartStudyExam(nearestExam.id)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+                >
+                  <Play className="h-3 w-3" />
+                  <span>Estudiar</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('foco')}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#24242C] bg-[#101014] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white cursor-pointer"
+              >
+                <span>Ver todos</span>
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </section>
+        ) : (
+          <section
+            key="exam"
+            className="surface-card px-4 py-3 text-xs text-zinc-500 flex items-center justify-between"
+          >
+            <span>Sin exámenes próximos cargados</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('foco')}
+              className="text-zinc-300 hover:text-white underline underline-offset-2 cursor-pointer"
+            >
+              Cargar en Foco
+            </button>
+          </section>
+        )
+      );
+    }
+
     if (blockId === 'workpulse') {
       return wrapEditable(
         <WorkPulseSection
@@ -236,6 +374,9 @@ export default function HomeModule({
           onSwitchState={onSwitchWorkState}
           onStopAll={onStopWorkPulse}
           onDeleteLog={onDeleteWorkLog}
+          exams={exams}
+          selectedExamId={selectedExamId}
+          onSelectExam={onSelectWorkExam}
         />
       );
     }
@@ -499,27 +640,47 @@ export default function HomeModule({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setEditingHome((v) => !v)}
-          className={`self-start sm:self-auto flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
-            editingHome
-              ? 'border-white bg-white text-black font-medium'
-              : 'border-[#1C1C20] bg-[#0C0C0E] text-zinc-300 hover:border-[#2E2E38] hover:text-white'
-          }`}
-        >
-          {editingHome ? (
-            <>
-              <X className="h-3.5 w-3.5" />
-              <span>Listo</span>
-            </>
-          ) : (
-            <>
-              <Pencil className="h-3.5 w-3.5" />
-              <span>Editar Home</span>
-            </>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {onOpenWeeklyReview && (
+            <button
+              type="button"
+              onClick={onOpenWeeklyReview}
+              className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
+                isSunday
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:border-amber-400/55 hover:bg-amber-500/15'
+                  : 'border-[#1C1C20] bg-[#0C0C0E] text-zinc-300 hover:border-[#2E2E38] hover:text-white'
+              }`}
+            >
+              {isSunday && (
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+              )}
+              <CalendarCheck2 className="h-3.5 w-3.5" />
+              <span>{isSunday ? 'Ritual de domingo' : 'Revisión semanal'}</span>
+            </button>
           )}
-        </button>
+
+          <button
+            type="button"
+            onClick={() => setEditingHome((v) => !v)}
+            className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
+              editingHome
+                ? 'border-white bg-white text-black font-medium'
+                : 'border-[#1C1C20] bg-[#0C0C0E] text-zinc-300 hover:border-[#2E2E38] hover:text-white'
+            }`}
+          >
+            {editingHome ? (
+              <>
+                <X className="h-3.5 w-3.5" />
+                <span>Listo</span>
+              </>
+            ) : (
+              <>
+                <Pencil className="h-3.5 w-3.5" />
+                <span>Editar Home</span>
+              </>
+            )}
+          </button>
+        </div>
       </header>
 
       {/* Ordered customizable blocks */}
