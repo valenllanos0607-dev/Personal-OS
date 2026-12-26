@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
-  base: '/personal-os/',
+  base: '/Personal-OS/',
   plugins: [
     react(),
     tailwindcss(),
@@ -18,8 +18,8 @@ export default defineConfig({
         display: 'standalone',
         theme_color: '#000000',
         background_color: '#000000',
-        scope: '/personal-os/',
-        start_url: '/personal-os/',
+        scope: '/Personal-OS/',
+        start_url: '/Personal-OS/',
         icons: [
           {
             src: 'icon-192.png',
