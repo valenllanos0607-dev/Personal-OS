@@ -1,0 +1,137 @@
+import {
+  Activity,
+  Brain,
+  LayoutGrid,
+  Target,
+  Timer,
+  Wallet,
+} from 'lucide-react';
+
+export const NAV_ITEMS = [
+  { id: 'home', label: 'Home', icon: LayoutGrid },
+  { id: 'finanzas', label: 'Finanzas', icon: Wallet },
+  { id: 'foco', label: 'Foco', icon: Target },
+  { id: 'entreno', label: 'Entreno', icon: Activity },
+  { id: 'mente', label: 'Mente', icon: Brain },
+];
+
+function formatTimerShort(seconds) {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export default function Navigation({
+  activeTab,
+  onSelectTab,
+  timerRunning,
+  timerRemaining,
+}) {
+  return (
+    <>
+      {/* Desktop minimalist fixed sidebar (220px) */}
+      <aside className="hidden md:flex fixed inset-y-0 left-0 z-30 w-[220px] flex-col justify-between border-r border-[#1C1C20] bg-[#000000] px-3.5 py-5">
+        <div className="space-y-6">
+          {/* Brand */}
+          <div className="flex items-center gap-2.5 px-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-black font-semibold text-sm tracking-tight">
+              P
+            </div>
+            <div>
+              <p className="text-sm font-medium text-zinc-100 leading-none">
+                Personal OS
+              </p>
+              <p className="text-[11px] text-zinc-500 mt-1 leading-none">
+                Centro personal
+              </p>
+            </div>
+          </div>
+
+          {/* Nav Links */}
+          <nav className="space-y-1" aria-label="Navegación principal">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectTab(item.id)}
+                  className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#141418] text-white font-medium border border-[#24242A]'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-[#0C0C0E] border border-transparent'
+                  }`}
+                >
+                  <Icon
+                    className={`h-[18px] w-[18px] shrink-0 ${
+                      isActive ? 'text-white' : 'text-zinc-500'
+                    }`}
+                    strokeWidth={isActive ? 2 : 1.75}
+                  />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Live Deep Work status pill in sidebar if active */}
+        <div className="space-y-2.5 px-1">
+          {timerRunning && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('home')}
+              className="w-full flex items-center justify-between rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-left transition-colors hover:bg-emerald-500/15 cursor-pointer"
+            >
+              <span className="flex items-center gap-2 text-xs text-emerald-300">
+                <Timer className="h-3.5 w-3.5 animate-pulse" />
+                Deep work
+              </span>
+              <span className="mono-num text-xs font-medium text-emerald-200">
+                {formatTimerShort(timerRemaining)}
+              </span>
+            </button>
+          )}
+          <div className="px-2 pt-1 text-[11px] text-zinc-600">
+            Guardado local automático
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Bottom Navigation Bar (5 tabs) */}
+      <nav
+        aria-label="Navegación móvil"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#1C1C20] bg-[#08080A]/92 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-5 h-16 px-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectTab(item.id)}
+                className={`relative flex flex-col items-center justify-center gap-1 transition-colors ${
+                  isActive ? 'text-white' : 'text-zinc-500 active:text-zinc-300'
+                }`}
+              >
+                {isActive && (
+                  <span className="absolute top-0 h-[2px] w-7 rounded-full bg-white" />
+                )}
+                <Icon
+                  className="h-5 w-5"
+                  strokeWidth={isActive ? 2.1 : 1.75}
+                />
+                <span className="text-[11px] leading-none font-medium">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </>
+  );
+}

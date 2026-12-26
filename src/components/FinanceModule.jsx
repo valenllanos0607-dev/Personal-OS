@@ -1,0 +1,1509 @@
+import { useMemo, useState } from 'react';
+import {
+  Car,
+  Check,
+  Coffee,
+  CreditCard,
+  DollarSign,
+  HeartPulse,
+  Home,
+  Laptop,
+  Pencil,
+  PiggyBank,
+  Plus,
+  Repeat,
+  ShoppingCart,
+  Sparkles,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  Area,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { FINANCE_CATEGORIES } from '../data/initialData.js';
+import {
+  capitalizeFirst,
+  createId,
+  formatARS,
+  formatCompactARS,
+  formatDateHeading,
+  formatUSD,
+  getTodayISO,
+} from '../utils/storage.js';
+
+const CATEGORY_ICONS = {
+  ShoppingCart,
+  Coffee,
+  Car,
+  HeartPulse,
+  Home,
+  Sparkles,
+  Laptop,
+  Tag,
+};
+
+function CategoryIcon({ categoryId, className = 'h-4 w-4' }) {
+  const cat = FINANCE_CATEGORIES[categoryId] || FINANCE_CATEGORIES.otros;
+  const Icon = CATEGORY_ICONS[cat.icon] || Tag;
+  return (
+    <div
+      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${cat.accentBg} ${cat.accentText}`}
+    >
+      <Icon className={className} strokeWidth={1.8} />
+    </div>
+  );
+}
+
+function PaceTooltip({ active, payload }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const row = payload[0]?.payload;
+  if (!row) return null;
+
+  const diff =
+    row.actual !== null && row.actual !== undefined
+      ? row.actual - row.target
+      : null;
+
+  return (
+    <div className="rounded-xl border border-[#26262C] bg-[#0C0C0E]/95 px-3.5 py-2.5 shadow-2xl backdrop-blur-md">
+      <p className="text-xs text-zinc-400 mb-1.5">Día {row.day}</p>
+      <div className="space-y-1">
+        {row.actual !== null && row.actual !== undefined && (
+          <div className="flex items-center justify-between gap-4 text-xs">
+            <span className="text-zinc-300">Acumulado</span>
+            <span className="mono-num font-medium text-white">
+              {formatARS(row.actual)}
+            </span>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-4 text-xs">
+          <span className="text-zinc-500">Ritmo objetivo</span>
+          <span className="mono-num text-zinc-400">
+            {formatARS(row.target)}
+          </span>
+        </div>
+        {diff !== null && (
+          <div className="pt-1 mt-1 border-t border-[#1C1C20] flex items-center justify-between gap-4 text-[11px]">
+            <span className="text-zinc-500">Diferencia</span>
+            <span
+              className={`mono-num font-medium ${
+                diff <= 0 ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            >
+              {diff <= 0 ? '' : '+'}
+              {formatARS(diff)}
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const SUB_TABS = [
+  { id: 'movimientos', label: 'Movimientos' },
+  { id: 'cuotas', label: 'Tarjetas y cuotas' },
+  { id: 'suscripciones', label: 'Suscripciones' },
+  { id: 'ahorros', label: 'Ahorros e inversiones' },
+];
+
+export default function FinanceModule({ finance, setFinance }) {
+  const [subTab, setSubTab] = useState('movimientos');
+  const [editingRate, setEditingRate] = useState(false);
+  const [rateDraft, setRateDraft] = useState(String(finance.usdRate));
+
+  const [editingBudget, setEditingBudget] = useState(false);
+  const [budgetDraft, setBudgetDraft] = useState(String(finance.monthlyBudget));
+
+  // Modals / forms
+  const [showTxModal, setShowTxModal] = useState(false);
+  const [txForm, setTxForm] = useState({
+    description: '',
+    amount: '',
+    currency: 'ARS',
+    category: 'super',
+    date: getTodayISO(),
+  });
+
+  const [showInstallmentForm, setShowInstallmentForm] = useState(false);
+  const [instForm, setInstForm] = useState({
+    name: '',
+    card: 'Visa',
+    monthlyAmount: '',
+    paidInstallments: '1',
+    totalInstallments: '6',
+    currency: 'ARS',
+  });
+
+  const [showSubForm, setShowSubForm] = useState(false);
+  const [subForm, setSubForm] = useState({
+    name: '',
+    amount: '',
+    currency: 'ARS',
+    billingDay: '10',
+  });
+
+  const [showAssetForm, setShowAssetForm] = useState(false);
+  const [assetForm, setAssetForm] = useState({
+    name: '',
+    type: 'Liquidez',
+    amount: '',
+    currency: 'USD',
+  });
+  const [editingAssetId, setEditingAssetId] = useState(null);
+  const [editingAssetValue, setEditingAssetValue] = useState('');
+
+  const [categoryFilter, setCategoryFilter] = useState('all');
+
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth();
+  const currentDay = now.getDate();
+  const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+  const monthLabel = capitalizeFirst(
+    new Intl.DateTimeFormat('es-AR', { month: 'long', year: 'numeric' }).format(now)
+  );
+
+  const toARS = (amount, currency) => {
+    const num = Number(amount) || 0;
+    return currency === 'USD' ? num * (finance.usdRate || 1) : num;
+  };
+
+  // Calculations for Bento & Chart
+  const {
+    spentThisMonthARS,
+    dailyPaceARS,
+    budgetPercent,
+    netWorthARS,
+    netWorthUSD,
+    upcomingPaymentsARS,
+    activeInstallmentsCount,
+    activeSubsCount,
+    paceSeries,
+    groupedTransactions,
+  } = useMemo(() => {
+    const monthPrefix = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
+    const monthTxs = finance.transactions.filter((tx) =>
+      tx.date?.startsWith(monthPrefix)
+    );
+
+    const spent = monthTxs.reduce(
+      (sum, tx) => sum + toARS(tx.amount, tx.currency),
+      0
+    );
+    const dailyPace = currentDay > 0 ? spent / currentDay : 0;
+    const budgetPct =
+      finance.monthlyBudget > 0 ? (spent / finance.monthlyBudget) * 100 : 0;
+
+    // Net worth from assets
+    const nwARS = finance.assets.reduce(
+      (sum, a) => sum + toARS(a.amount, a.currency),
+      0
+    );
+    const nwUSD = finance.usdRate > 0 ? nwARS / finance.usdRate : 0;
+
+    // Upcoming monthly payments (active installments + active subscriptions)
+    const activeInst = finance.installments.filter(
+      (i) => i.paidInstallments < i.totalInstallments
+    );
+    const activeSubs = finance.subscriptions.filter((s) => s.active !== false);
+
+    const instMonthly = activeInst.reduce(
+      (sum, i) => sum + toARS(i.monthlyAmount, i.currency),
+      0
+    );
+    const subsMonthly = activeSubs.reduce(
+      (sum, s) => sum + toARS(s.amount, s.currency),
+      0
+    );
+
+    // Daily spending map for current month
+    const byDay = {};
+    for (const tx of monthTxs) {
+      const dayNum = Number(tx.date.slice(8, 10));
+      if (dayNum >= 1 && dayNum <= daysInMonth) {
+        byDay[dayNum] = (byDay[dayNum] || 0) + toARS(tx.amount, tx.currency);
+      }
+    }
+
+    let running = 0;
+    const series = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const target = Math.round((finance.monthlyBudget / daysInMonth) * d);
+      if (d <= currentDay) {
+        running += byDay[d] || 0;
+      }
+      series.push({
+        day: d,
+        actual: d <= currentDay ? Math.round(running) : null,
+        target,
+      });
+    }
+
+    // Group transactions by date descending
+    const filtered =
+      categoryFilter === 'all'
+        ? finance.transactions
+        : finance.transactions.filter((t) => t.category === categoryFilter);
+
+    const sorted = [...filtered].sort((a, b) => {
+      if (b.date !== a.date) return b.date.localeCompare(a.date);
+      return b.id.localeCompare(a.id);
+    });
+
+    const groupsMap = new Map();
+    for (const tx of sorted) {
+      if (!groupsMap.has(tx.date)) {
+        groupsMap.set(tx.date, []);
+      }
+      groupsMap.get(tx.date).push(tx);
+    }
+
+    const groups = Array.from(groupsMap.entries()).map(([date, items]) => ({
+      date,
+      label: formatDateHeading(date),
+      totalARS: items.reduce((s, t) => s + toARS(t.amount, t.currency), 0),
+      items,
+    }));
+
+    return {
+      spentThisMonthARS: spent,
+      dailyPaceARS: dailyPace,
+      budgetPercent: budgetPct,
+      netWorthARS: nwARS,
+      netWorthUSD: nwUSD,
+      upcomingPaymentsARS: instMonthly + subsMonthly,
+      activeInstallmentsCount: activeInst.length,
+      activeSubsCount: activeSubs.length,
+      paceSeries: series,
+      groupedTransactions: groups,
+    };
+  }, [finance, categoryFilter, currentYear, currentMonth, currentDay, daysInMonth]);
+
+  const expectedPaceToday = (finance.monthlyBudget / daysInMonth) * currentDay;
+  const isOverPace = spentThisMonthARS > expectedPaceToday * 1.05;
+
+  // Handlers
+  const saveRate = () => {
+    const parsed = Number.parseFloat(rateDraft.replace(',', '.'));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      setFinance((prev) => ({ ...prev, usdRate: Math.round(parsed) }));
+    } else {
+      setRateDraft(String(finance.usdRate));
+    }
+    setEditingRate(false);
+  };
+
+  const saveBudget = () => {
+    const parsed = Number.parseFloat(budgetDraft.replace(',', '.'));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      setFinance((prev) => ({ ...prev, monthlyBudget: Math.round(parsed) }));
+    } else {
+      setBudgetDraft(String(finance.monthlyBudget));
+    }
+    setEditingBudget(false);
+  };
+
+  const handleAddTx = (e) => {
+    e.preventDefault();
+    const amount = Number.parseFloat(txForm.amount.replace(',', '.'));
+    if (!txForm.description.trim() || !Number.isFinite(amount) || amount <= 0) return;
+
+    const newTx = {
+      id: createId('tx'),
+      description: txForm.description.trim(),
+      amount,
+      currency: txForm.currency,
+      category: txForm.category,
+      date: txForm.date || getTodayISO(),
+    };
+
+    setFinance((prev) => ({
+      ...prev,
+      transactions: [newTx, ...prev.transactions],
+    }));
+    setTxForm({
+      description: '',
+      amount: '',
+      currency: 'ARS',
+      category: 'super',
+      date: getTodayISO(),
+    });
+    setShowTxModal(false);
+  };
+
+  const handleDeleteTx = (id) => {
+    setFinance((prev) => ({
+      ...prev,
+      transactions: prev.transactions.filter((t) => t.id !== id),
+    }));
+  };
+
+  const handleIncrementInstallment = (id, delta = 1) => {
+    setFinance((prev) => ({
+      ...prev,
+      installments: prev.installments.map((inst) => {
+        if (inst.id !== id) return inst;
+        const nextPaid = Math.max(
+          0,
+          Math.min(inst.totalInstallments, inst.paidInstallments + delta)
+        );
+        return { ...inst, paidInstallments: nextPaid };
+      }),
+    }));
+  };
+
+  const handleAddInstallment = (e) => {
+    e.preventDefault();
+    const monthly = Number.parseFloat(instForm.monthlyAmount.replace(',', '.'));
+    const paid = Number.parseInt(instForm.paidInstallments, 10) || 0;
+    const total = Number.parseInt(instForm.totalInstallments, 10) || 1;
+    if (!instForm.name.trim() || !Number.isFinite(monthly) || monthly <= 0) return;
+
+    setFinance((prev) => ({
+      ...prev,
+      installments: [
+        {
+          id: createId('inst'),
+          name: instForm.name.trim(),
+          card: instForm.card.trim() || 'Tarjeta',
+          monthlyAmount: monthly,
+          paidInstallments: Math.min(paid, total),
+          totalInstallments: Math.max(1, total),
+          currency: instForm.currency,
+        },
+        ...prev.installments,
+      ],
+    }));
+    setInstForm({
+      name: '',
+      card: 'Visa',
+      monthlyAmount: '',
+      paidInstallments: '1',
+      totalInstallments: '6',
+      currency: 'ARS',
+    });
+    setShowInstallmentForm(false);
+  };
+
+  const handleDeleteInstallment = (id) => {
+    setFinance((prev) => ({
+      ...prev,
+      installments: prev.installments.filter((i) => i.id !== id),
+    }));
+  };
+
+  const handleAddSub = (e) => {
+    e.preventDefault();
+    const amount = Number.parseFloat(subForm.amount.replace(',', '.'));
+    if (!subForm.name.trim() || !Number.isFinite(amount) || amount <= 0) return;
+
+    setFinance((prev) => ({
+      ...prev,
+      subscriptions: [
+        ...prev.subscriptions,
+        {
+          id: createId('sub'),
+          name: subForm.name.trim(),
+          amount,
+          currency: subForm.currency,
+          billingDay: Math.max(1, Math.min(31, Number.parseInt(subForm.billingDay, 10) || 1)),
+          active: true,
+        },
+      ],
+    }));
+    setSubForm({ name: '', amount: '', currency: 'ARS', billingDay: '10' });
+    setShowSubForm(false);
+  };
+
+  const handleToggleSub = (id) => {
+    setFinance((prev) => ({
+      ...prev,
+      subscriptions: prev.subscriptions.map((s) =>
+        s.id === id ? { ...s, active: s.active === false } : s
+      ),
+    }));
+  };
+
+  const handleDeleteSub = (id) => {
+    setFinance((prev) => ({
+      ...prev,
+      subscriptions: prev.subscriptions.filter((s) => s.id !== id),
+    }));
+  };
+
+  const handleAddAsset = (e) => {
+    e.preventDefault();
+    const amount = Number.parseFloat(assetForm.amount.replace(',', '.'));
+    if (!assetForm.name.trim() || !Number.isFinite(amount) || amount < 0) return;
+
+    setFinance((prev) => ({
+      ...prev,
+      assets: [
+        ...prev.assets,
+        {
+          id: createId('asset'),
+          name: assetForm.name.trim(),
+          type: assetForm.type.trim() || 'Cuenta',
+          amount,
+          currency: assetForm.currency,
+        },
+      ],
+    }));
+    setAssetForm({ name: '', type: 'Liquidez', amount: '', currency: 'USD' });
+    setShowAssetForm(false);
+  };
+
+  const handleSaveAssetEdit = (id) => {
+    const parsed = Number.parseFloat(editingAssetValue.replace(',', '.'));
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      setFinance((prev) => ({
+        ...prev,
+        assets: prev.assets.map((a) => (a.id === id ? { ...a, amount: parsed } : a)),
+      }));
+    }
+    setEditingAssetId(null);
+  };
+
+  const handleDeleteAsset = (id) => {
+    setFinance((prev) => ({
+      ...prev,
+      assets: prev.assets.filter((a) => a.id !== id),
+    }));
+  };
+
+  const totalSubsARS = finance.subscriptions
+    .filter((s) => s.active !== false)
+    .reduce((sum, s) => sum + toARS(s.amount, s.currency), 0);
+
+  return (
+    <div className="space-y-5">
+      {/* Top Header */}
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-white">
+            Finanzas
+          </h1>
+          <p className="text-sm text-zinc-500 mt-0.5">{monthLabel}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Quick editable USD/ARS exchange rate */}
+          {editingRate ? (
+            <div className="flex items-center gap-1.5 rounded-xl border border-[#2D2D35] bg-[#0C0C0E] px-2.5 py-1.5">
+              <span className="text-xs text-zinc-400">USD/ARS</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={rateDraft}
+                onChange={(e) => setRateDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') saveRate();
+                  if (e.key === 'Escape') setEditingRate(false);
+                }}
+                autoFocus
+                className="mono-num w-20 bg-transparent text-sm text-white outline-none"
+              />
+              <button
+                type="button"
+                onClick={saveRate}
+                className="rounded-lg bg-white/10 p-1 text-zinc-200 hover:bg-white/20 cursor-pointer"
+                aria-label="Guardar cotización"
+              >
+                <Check className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setRateDraft(String(finance.usdRate));
+                setEditingRate(true);
+              }}
+              className="flex items-center gap-2 rounded-xl border border-[#1C1C20] bg-[#0C0C0E] px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-[#2C2C34] hover:text-white cursor-pointer"
+              title="Tocá para editar la cotización USD/ARS"
+            >
+              <DollarSign className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="text-zinc-400">USD</span>
+              <span className="mono-num font-medium text-zinc-100">
+                {formatARS(finance.usdRate)}
+              </span>
+              <Pencil className="h-3 w-3 text-zinc-600" />
+            </button>
+          )}
+
+          {/* Primary action */}
+          <button
+            type="button"
+            onClick={() => setShowTxModal(true)}
+            className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 active:scale-[0.98] cursor-pointer"
+          >
+            <Plus className="h-4 w-4" strokeWidth={2.2} />
+            <span>Nuevo movimiento</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Top Bento: 3 clean cards */}
+      <section className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+        {/* Card 1: Spent this month */}
+        <div className="surface-card p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-zinc-400">
+              Gastado este mes
+            </span>
+            <span
+              className={`mono-num rounded-full border px-2 py-0.5 text-[11px] ${
+                isOverPace
+                  ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+                  : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              {Math.round(budgetPercent)}%
+            </span>
+          </div>
+          <div>
+            <p className="mono-num text-2xl font-semibold tracking-tight text-white">
+              {formatARS(spentThisMonthARS)}
+            </p>
+            <p className="mt-1.5 text-xs text-zinc-500">
+              Ritmo diario:{' '}
+              <span className="mono-num text-zinc-300">
+                {formatARS(dailyPaceARS)}/día
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {/* Card 2: Estimated Net Worth */}
+        <div className="surface-card p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-zinc-400">
+              Patrimonio estimado
+            </span>
+            <PiggyBank className="h-4 w-4 text-zinc-600" />
+          </div>
+          <div>
+            <p className="mono-num text-2xl font-semibold tracking-tight text-white">
+              {formatARS(netWorthARS)}
+            </p>
+            <p className="mt-1.5 text-xs text-zinc-500">
+              Equivalente:{' '}
+              <span className="mono-num text-zinc-300">
+                {formatUSD(netWorthUSD, { showDecimals: false })}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {/* Card 3: Upcoming Payments */}
+        <div className="surface-card p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-zinc-400">
+              Próximos pagos
+            </span>
+            <CreditCard className="h-4 w-4 text-zinc-600" />
+          </div>
+          <div>
+            <p className="mono-num text-2xl font-semibold tracking-tight text-white">
+              {formatARS(upcomingPaymentsARS)}
+            </p>
+            <p className="mt-1.5 text-xs text-zinc-500">
+              <span className="mono-num text-zinc-300">
+                {activeInstallmentsCount}
+              </span>{' '}
+              cuotas ·{' '}
+              <span className="mono-num text-zinc-300">{activeSubsCount}</span>{' '}
+              suscripciones
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Spending Pace Chart (Recharts) */}
+      <section className="surface-card p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
+          <div>
+            <h2 className="text-sm font-medium text-zinc-100">
+              Ritmo de gasto
+            </h2>
+            <p className="text-xs text-zinc-500 mt-0.5">
+              Acumulado del mes frente al presupuesto objetivo
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-3 text-[11px] text-zinc-400">
+              <span className="flex items-center gap-1.5">
+                <span className="h-0.5 w-3.5 rounded-full bg-white" />
+                Actual
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-0.5 w-3.5 border-t border-dashed border-zinc-500" />
+                Objetivo
+              </span>
+            </div>
+
+            {editingBudget ? (
+              <div className="flex items-center gap-1.5 rounded-lg border border-[#2D2D35] bg-[#141418] px-2 py-1">
+                <span className="text-[11px] text-zinc-400">ARS</span>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={budgetDraft}
+                  onChange={(e) => setBudgetDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') saveBudget();
+                    if (e.key === 'Escape') setEditingBudget(false);
+                  }}
+                  autoFocus
+                  className="mono-num w-24 bg-transparent text-xs text-white outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={saveBudget}
+                  className="text-zinc-200 hover:text-white cursor-pointer"
+                  aria-label="Guardar presupuesto"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setBudgetDraft(String(finance.monthlyBudget));
+                  setEditingBudget(true);
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-[#1C1C20] bg-[#121216] px-2.5 py-1 text-xs text-zinc-300 hover:border-[#2C2C34] hover:text-white cursor-pointer"
+              >
+                <span className="text-zinc-500">Objetivo:</span>
+                <span className="mono-num font-medium">
+                  {formatARS(finance.monthlyBudget)}
+                </span>
+                <Pencil className="h-3 w-3 text-zinc-600" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="h-[210px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart
+              data={paceSeries}
+              margin={{ top: 8, right: 8, left: -12, bottom: 0 }}
+            >
+              <defs>
+                <linearGradient id="paceFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#ffffff" stopOpacity={0.14} />
+                  <stop offset="100%" stopColor="#ffffff" stopOpacity={0.0} />
+                </linearGradient>
+              </defs>
+              <XAxis
+                dataKey="day"
+                axisLine={false}
+                tickLine={false}
+                tick={{ fill: '#52525b', fontSize: 11, fontFamily: 'var(--font-mono)' }}
+                interval="preserveStartEnd"
+                minTickGap={24}
+              />
+              <YAxis
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={formatCompactARS}
+                tick={{ fill: '#52525b', fontSize: 11, fontFamily: 'var(--font-mono)' }}
+                width={56}
+              />
+              <Tooltip
+                content={<PaceTooltip />}
+                cursor={{ stroke: '#27272a', strokeWidth: 1 }}
+              />
+              <Line
+                type="linear"
+                dataKey="target"
+                stroke="#52525b"
+                strokeWidth={1.5}
+                strokeDasharray="4 4"
+                dot={false}
+                activeDot={false}
+                isAnimationActive={false}
+              />
+              <Area
+                type="monotone"
+                dataKey="actual"
+                stroke="#ffffff"
+                strokeWidth={2}
+                fill="url(#paceFill)"
+                connectNulls={false}
+                dot={false}
+                activeDot={{
+                  r: 4,
+                  fill: '#ffffff',
+                  stroke: '#000000',
+                  strokeWidth: 2,
+                }}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      {/* Minimalist Underlined Sub-Tabs */}
+      <div className="border-b border-[#1C1C20] overflow-x-auto">
+        <div className="flex items-center gap-6 min-w-max">
+          {SUB_TABS.map((t) => {
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`relative pb-3 text-sm transition-colors cursor-pointer ${
+                  active
+                    ? 'text-white font-medium'
+                    : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                {t.label}
+                {active && (
+                  <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-white" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Sub-tab 1: Movimientos */}
+      {subTab === 'movimientos' && (
+        <div className="space-y-4">
+          {/* Category filter pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('all')}
+              className={`shrink-0 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                categoryFilter === 'all'
+                  ? 'bg-white text-black font-medium'
+                  : 'border border-[#1C1C20] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Todos
+            </button>
+            {Object.values(FINANCE_CATEGORIES).map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setCategoryFilter(cat.id)}
+                className={`shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                  categoryFilter === cat.id
+                    ? 'bg-[#1A1A20] text-white border border-[#2E2E38] font-medium'
+                    : 'border border-[#1C1C20] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${cat.accentDot}`} />
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          {groupedTransactions.length === 0 ? (
+            <div className="surface-card p-8 text-center text-sm text-zinc-500">
+              No hay movimientos registrados para este filtro.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {groupedTransactions.map((group) => (
+                <div key={group.date} className="space-y-1.5">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-medium text-zinc-400">
+                      {group.label}
+                    </span>
+                    <span className="mono-num text-xs text-zinc-500">
+                      {formatARS(group.totalARS)}
+                    </span>
+                  </div>
+
+                  <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
+                    {group.items.map((tx) => {
+                      const cat =
+                        FINANCE_CATEGORIES[tx.category] ||
+                        FINANCE_CATEGORIES.otros;
+                      return (
+                        <div
+                          key={tx.id}
+                          className="group flex items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[#111115]"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <CategoryIcon categoryId={tx.category} />
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium text-zinc-100">
+                                {tx.description}
+                              </p>
+                              <p className="text-xs text-zinc-500 mt-0.5">
+                                {cat.label}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 shrink-0">
+                            <div className="text-right">
+                              <p className="mono-num text-sm font-medium text-white">
+                                {tx.currency === 'USD'
+                                  ? formatUSD(tx.amount)
+                                  : formatARS(tx.amount)}
+                              </p>
+                              {tx.currency === 'USD' && (
+                                <p className="mono-num text-[11px] text-zinc-500">
+                                  {formatARS(toARS(tx.amount, 'USD'))}
+                                </p>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTx(tx.id)}
+                              className="rounded-lg p-1.5 text-zinc-600 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-zinc-800/70 hover:text-rose-400 transition-all cursor-pointer"
+                              aria-label="Eliminar movimiento"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sub-tab 2: Tarjetas y Cuotas */}
+      {subTab === 'cuotas' && (
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-zinc-400">
+              Total mensual en cuotas activas:{' '}
+              <span className="mono-num text-zinc-100 font-medium">
+                {formatARS(
+                  finance.installments
+                    .filter((i) => i.paidInstallments < i.totalInstallments)
+                    .reduce(
+                      (s, i) => s + toARS(i.monthlyAmount, i.currency),
+                      0
+                    )
+                )}
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowInstallmentForm((v) => !v)}
+              className="flex items-center gap-1.5 rounded-xl border border-[#24242A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-200 hover:bg-[#141418] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Nueva compra
+            </button>
+          </div>
+
+          {showInstallmentForm && (
+            <form
+              onSubmit={handleAddInstallment}
+              className="surface-card p-4 grid grid-cols-1 gap-3 sm:grid-cols-6"
+            >
+              <input
+                type="text"
+                placeholder="Producto (ej. Zapatillas)"
+                value={instForm.name}
+                onChange={(e) =>
+                  setInstForm((p) => ({ ...p, name: e.target.value }))
+                }
+                required
+                className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+              />
+              <input
+                type="text"
+                placeholder="Tarjeta (ej. Visa)"
+                value={instForm.card}
+                onChange={(e) =>
+                  setInstForm((p) => ({ ...p, card: e.target.value }))
+                }
+                className="rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+              />
+              <input
+                type="number"
+                inputMode="decimal"
+                placeholder="Valor cuota"
+                value={instForm.monthlyAmount}
+                onChange={(e) =>
+                  setInstForm((p) => ({ ...p, monthlyAmount: e.target.value }))
+                }
+                required
+                className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Pagas"
+                  value={instForm.paidInstallments}
+                  onChange={(e) =>
+                    setInstForm((p) => ({
+                      ...p,
+                      paidInstallments: e.target.value,
+                    }))
+                  }
+                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-sm text-white outline-none focus:border-zinc-500"
+                />
+                <span className="text-zinc-500">/</span>
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="Total"
+                  value={instForm.totalInstallments}
+                  onChange={(e) =>
+                    setInstForm((p) => ({
+                      ...p,
+                      totalInstallments: e.target.value,
+                    }))
+                  }
+                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-sm text-white outline-none focus:border-zinc-500"
+                />
+              </div>
+              <button
+                type="submit"
+                className="rounded-xl bg-white px-3 py-2 text-sm font-medium text-black hover:opacity-90 cursor-pointer"
+              >
+                Agregar
+              </button>
+            </form>
+          )}
+
+          <div className="space-y-2.5">
+            {finance.installments.map((inst) => {
+              const pct = Math.min(
+                100,
+                Math.round((inst.paidInstallments / inst.totalInstallments) * 100)
+              );
+              const isDone = inst.paidInstallments >= inst.totalInstallments;
+              const remaining =
+                (inst.totalInstallments - inst.paidInstallments) *
+                inst.monthlyAmount;
+
+              return (
+                <div
+                  key={inst.id}
+                  className={`surface-card p-4 space-y-3 ${
+                    isDone ? 'opacity-60' : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-medium text-zinc-100">
+                          {inst.name}
+                        </p>
+                        {isDone && (
+                          <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300">
+                            Completado
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-zinc-500 mt-0.5">
+                        {inst.card} · Resta{' '}
+                        <span className="mono-num text-zinc-400">
+                          {formatARS(remaining)}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="text-right mr-1">
+                        <p className="mono-num text-sm font-medium text-white">
+                          {formatARS(inst.monthlyAmount)}
+                        </p>
+                        <p className="text-[11px] text-zinc-500">por mes</p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isDone}
+                        onClick={() => handleIncrementInstallment(inst.id, 1)}
+                        className="rounded-lg border border-[#282830] bg-[#141418] px-2.5 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white hover:text-black disabled:opacity-35 disabled:hover:bg-[#141418] disabled:hover:text-zinc-100 transition-colors cursor-pointer"
+                      >
+                        +1 cuota
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteInstallment(inst.id)}
+                        className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800/70 hover:text-rose-400 cursor-pointer"
+                        aria-label="Eliminar cuota"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Minimalist progress bar */}
+                  <div className="flex items-center gap-3">
+                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#1C1C22]">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          isDone ? 'bg-emerald-400' : 'bg-white'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <span className="mono-num text-xs text-zinc-400 shrink-0">
+                      {inst.paidInstallments}/{inst.totalInstallments}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 3: Suscripciones */}
+      {subTab === 'suscripciones' && (
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-zinc-400">
+              Total mensual recurrente:{' '}
+              <span className="mono-num text-zinc-100 font-medium">
+                {formatARS(totalSubsARS)}
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowSubForm((v) => !v)}
+              className="flex items-center gap-1.5 rounded-xl border border-[#24242A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-200 hover:bg-[#141418] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Nueva suscripción
+            </button>
+          </div>
+
+          {showSubForm && (
+            <form
+              onSubmit={handleAddSub}
+              className="surface-card p-4 grid grid-cols-1 gap-3 sm:grid-cols-5"
+            >
+              <input
+                type="text"
+                placeholder="Servicio (ej. YouTube Premium)"
+                value={subForm.name}
+                onChange={(e) =>
+                  setSubForm((p) => ({ ...p, name: e.target.value }))
+                }
+                required
+                className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+              />
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  step="any"
+                  inputMode="decimal"
+                  placeholder="Monto"
+                  value={subForm.amount}
+                  onChange={(e) =>
+                    setSubForm((p) => ({ ...p, amount: e.target.value }))
+                  }
+                  required
+                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
+                <select
+                  value={subForm.currency}
+                  onChange={(e) =>
+                    setSubForm((p) => ({ ...p, currency: e.target.value }))
+                  }
+                  className="rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-xs text-zinc-200 outline-none"
+                >
+                  <option value="ARS">ARS</option>
+                  <option value="USD">USD</option>
+                </select>
+              </div>
+              <input
+                type="number"
+                min="1"
+                max="31"
+                placeholder="Día cobro"
+                value={subForm.billingDay}
+                onChange={(e) =>
+                  setSubForm((p) => ({ ...p, billingDay: e.target.value }))
+                }
+                className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-white px-3 py-2 text-sm font-medium text-black hover:opacity-90 cursor-pointer"
+              >
+                Agregar
+              </button>
+            </form>
+          )}
+
+          <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
+            {finance.subscriptions.map((sub) => {
+              const active = sub.active !== false;
+              return (
+                <div
+                  key={sub.id}
+                  className={`flex items-center justify-between gap-3 px-4 py-3.5 ${
+                    !active ? 'opacity-45' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-800/70 text-zinc-300">
+                      <Repeat className="h-4 w-4" strokeWidth={1.75} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-zinc-100">
+                        {sub.name}
+                      </p>
+                      <p className="text-xs text-zinc-500 mt-0.5">
+                        Se renueva el día{' '}
+                        <span className="mono-num">{sub.billingDay}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    <div className="text-right">
+                      <p className="mono-num text-sm font-medium text-white">
+                        {sub.currency === 'USD'
+                          ? formatUSD(sub.amount)
+                          : formatARS(sub.amount)}
+                      </p>
+                      {sub.currency === 'USD' && (
+                        <p className="mono-num text-[11px] text-zinc-500">
+                          {formatARS(toARS(sub.amount, 'USD'))}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSub(sub.id)}
+                      className={`rounded-lg border px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                        active
+                          ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                          : 'border-[#24242A] bg-[#141418] text-zinc-400'
+                      }`}
+                    >
+                      {active ? 'Activa' : 'Pausada'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSub(sub.id)}
+                      className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800/70 hover:text-rose-400 cursor-pointer"
+                      aria-label="Eliminar suscripción"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 4: Ahorros e Inversiones */}
+      {subTab === 'ahorros' && (
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-zinc-400">
+              Total patrimonio:{' '}
+              <span className="mono-num text-zinc-100 font-medium">
+                {formatARS(netWorthARS)}
+              </span>{' '}
+              <span className="mono-num text-zinc-500">
+                ({formatUSD(netWorthUSD, { showDecimals: false })})
+              </span>
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowAssetForm((v) => !v)}
+              className="flex items-center gap-1.5 rounded-xl border border-[#24242A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-200 hover:bg-[#141418] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Nueva cuenta
+            </button>
+          </div>
+
+          {showAssetForm && (
+            <form
+              onSubmit={handleAddAsset}
+              className="surface-card p-4 grid grid-cols-1 gap-3 sm:grid-cols-5"
+            >
+              <input
+                type="text"
+                placeholder="Cuenta o activo (ej. CEDEARs)"
+                value={assetForm.name}
+                onChange={(e) =>
+                  setAssetForm((p) => ({ ...p, name: e.target.value }))
+                }
+                required
+                className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+              />
+              <input
+                type="text"
+                placeholder="Tipo (ej. Inversión)"
+                value={assetForm.type}
+                onChange={(e) =>
+                  setAssetForm((p) => ({ ...p, type: e.target.value }))
+                }
+                className="rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+              />
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  step="any"
+                  inputMode="decimal"
+                  placeholder="Saldo"
+                  value={assetForm.amount}
+                  onChange={(e) =>
+                    setAssetForm((p) => ({ ...p, amount: e.target.value }))
+                  }
+                  required
+                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
+                <select
+                  value={assetForm.currency}
+                  onChange={(e) =>
+                    setAssetForm((p) => ({ ...p, currency: e.target.value }))
+                  }
+                  className="rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-xs text-zinc-200 outline-none"
+                >
+                  <option value="USD">USD</option>
+                  <option value="ARS">ARS</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                className="rounded-xl bg-white px-3 py-2 text-sm font-medium text-black hover:opacity-90 cursor-pointer"
+              >
+                Agregar
+              </button>
+            </form>
+          )}
+
+          <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
+            {finance.assets.map((asset) => {
+              const isEditing = editingAssetId === asset.id;
+              return (
+                <div
+                  key={asset.id}
+                  className="flex items-center justify-between gap-3 px-4 py-3.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-sm font-medium text-zinc-100">
+                        {asset.name}
+                      </p>
+                      <span
+                        className={`mono-num rounded-md border px-1.5 py-0.5 text-[10px] ${
+                          asset.currency === 'USD'
+                            ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                            : 'border-zinc-700 bg-zinc-800/70 text-zinc-300'
+                        }`}
+                      >
+                        {asset.currency}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-500 mt-0.5">{asset.type}</p>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {isEditing ? (
+                      <div className="flex items-center gap-1.5 rounded-lg border border-[#2D2D35] bg-[#141418] px-2 py-1">
+                        <input
+                          type="number"
+                          step="any"
+                          inputMode="decimal"
+                          value={editingAssetValue}
+                          onChange={(e) => setEditingAssetValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveAssetEdit(asset.id);
+                            if (e.key === 'Escape') setEditingAssetId(null);
+                          }}
+                          autoFocus
+                          className="mono-num w-24 bg-transparent text-sm text-white outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveAssetEdit(asset.id)}
+                          className="text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                        >
+                          <Check className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingAssetId(asset.id);
+                          setEditingAssetValue(String(asset.amount));
+                        }}
+                        className="text-right group cursor-pointer"
+                        title="Tocá para actualizar saldo"
+                      >
+                        <p className="mono-num text-sm font-medium text-white group-hover:underline">
+                          {asset.currency === 'USD'
+                            ? formatUSD(asset.amount, { showDecimals: false })
+                            : formatARS(asset.amount)}
+                        </p>
+                        {asset.currency === 'USD' && (
+                          <p className="mono-num text-[11px] text-zinc-500">
+                            {formatARS(toARS(asset.amount, 'USD'))}
+                          </p>
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAsset(asset.id)}
+                      className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800/70 hover:text-rose-400 cursor-pointer"
+                      aria-label="Eliminar cuenta"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Nuevo movimiento */}
+      {showTxModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          onClick={() => setShowTxModal(false)}
+        >
+          <div
+            className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#24242A] bg-[#0C0C0E] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-medium text-white">
+                Nuevo movimiento
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowTxModal(false)}
+                className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddTx} className="space-y-3.5">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1.5">
+                  Comercio o descripción
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ej. Supermercado Coto"
+                  value={txForm.description}
+                  onChange={(e) =>
+                    setTxForm((p) => ({ ...p, description: e.target.value }))
+                  }
+                  className="w-full rounded-xl border border-[#222228] bg-[#050507] px-3.5 py-2.5 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="col-span-2">
+                  <label className="block text-xs text-zinc-400 mb-1.5">
+                    Monto
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    inputMode="decimal"
+                    required
+                    placeholder="15000"
+                    value={txForm.amount}
+                    onChange={(e) =>
+                      setTxForm((p) => ({ ...p, amount: e.target.value }))
+                    }
+                    className="mono-num w-full rounded-xl border border-[#222228] bg-[#050507] px-3.5 py-2.5 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1.5">
+                    Moneda
+                  </label>
+                  <select
+                    value={txForm.currency}
+                    onChange={(e) =>
+                      setTxForm((p) => ({ ...p, currency: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-[#222228] bg-[#050507] px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
+                  >
+                    <option value="ARS">ARS</option>
+                    <option value="USD">USD</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1.5">
+                    Categoría
+                  </label>
+                  <select
+                    value={txForm.category}
+                    onChange={(e) =>
+                      setTxForm((p) => ({ ...p, category: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-[#222228] bg-[#050507] px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
+                  >
+                    {Object.values(FINANCE_CATEGORIES).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1.5">
+                    Fecha
+                  </label>
+                  <input
+                    type="date"
+                    value={txForm.date}
+                    onChange={(e) =>
+                      setTxForm((p) => ({ ...p, date: e.target.value }))
+                    }
+                    className="mono-num w-full rounded-xl border border-[#222228] bg-[#050507] px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-white py-3 text-sm font-medium text-black transition-opacity hover:opacity-90 cursor-pointer"
+              >
+                Guardar movimiento
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
