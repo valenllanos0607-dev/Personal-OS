@@ -54,6 +54,36 @@ export const ASSET_TYPES = {
     badgeClass: 'border-lime-500/25 bg-lime-500/10 text-lime-300',
     icon: TrendingUp,
   },
+  bonos: {
+    id: 'bonos',
+    label: 'Bonos',
+    fullLabel: 'Bonos',
+    barClass: 'bg-teal-400',
+    accentBorderLeft: 'border-l-teal-400',
+    dotClass: 'bg-teal-400',
+    badgeClass: 'border-teal-500/25 bg-teal-500/10 text-teal-300',
+    icon: Landmark,
+  },
+  corporativos: {
+    id: 'corporativos',
+    label: 'Corporativos',
+    fullLabel: 'Corporativos (ONs)',
+    barClass: 'bg-indigo-400',
+    accentBorderLeft: 'border-l-indigo-400',
+    dotClass: 'bg-indigo-400',
+    badgeClass: 'border-indigo-500/25 bg-indigo-500/10 text-indigo-300',
+    icon: Landmark,
+  },
+  letras: {
+    id: 'letras',
+    label: 'Letras',
+    fullLabel: 'Letras (LECAPs)',
+    barClass: 'bg-orange-400',
+    accentBorderLeft: 'border-l-orange-400',
+    dotClass: 'bg-orange-400',
+    badgeClass: 'border-orange-500/25 bg-orange-500/10 text-orange-300',
+    icon: Percent,
+  },
   cripto: {
     id: 'cripto',
     label: 'Cripto',
@@ -96,6 +126,14 @@ export const ASSET_TYPES = {
   },
 };
 
+const UNIT_BASED_TYPES = new Set([
+  'cedear',
+  'bonos',
+  'corporativos',
+  'letras',
+  'cripto',
+]);
+
 function formatBalanzDate(iso) {
   if (!iso) return '—';
   const [y, m, d] = String(iso).split('-');
@@ -123,6 +161,10 @@ export function normalizeAsset(asset) {
   const t = String(asset.type || asset.name || '').toLowerCase();
   let assetType = 'efectivo';
   if (/(cripto|btc|eth|usdt|sol|crypto)/.test(t)) assetType = 'cripto';
+  else if (/(bono|al30|gd30|ae38|al35|soberano)/.test(t)) assetType = 'bonos';
+  else if (/(corporativ|obligacion|negociable|\bon\b)/.test(t))
+    assetType = 'corporativos';
+  else if (/(letra|lecap|boncap|lede|tesoro)/.test(t)) assetType = 'letras';
   else if (/(cedear|accion|spy|qqq|amzn|nvda|googl|gld|inversion)/.test(t))
     assetType = 'cedear';
   else if (/(fci|fondo|mercado pago|naranja|remunerada)/.test(t))
@@ -142,8 +184,7 @@ export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
   const toARS = (val, curr) => (curr === 'USD' ? val * rate : val);
 
   const isUnitBased =
-    (asset.assetType === 'cripto' || asset.assetType === 'cedear') &&
-    Number(asset.quantity) > 0;
+    UNIT_BASED_TYPES.has(asset.assetType) && Number(asset.quantity) > 0;
 
   let currentNative = 0;
   let costNative = 0;
@@ -344,24 +385,31 @@ export default function PortfolioSection({
     setForm((p) => ({
       ...p,
       assetType: nextType,
-      currency: nextType === 'cripto' ? 'USD' : 'ARS',
-      ticker: nextType === 'cripto' ? 'BTC' : nextType === 'cedear' ? '' : '',
+      currency:
+        nextType === 'cripto' || nextType === 'corporativos' ? 'USD' : 'ARS',
+      ticker: nextType === 'cripto' ? 'BTC' : '',
     }));
   };
 
   const handleAddAsset = (e) => {
     e.preventDefault();
-    const isUnit = form.assetType === 'cripto' || form.assetType === 'cedear';
+    const isUnit = UNIT_BASED_TYPES.has(form.assetType);
     const isYield = form.assetType === 'fci' || form.assetType === 'plazo_fijo';
 
     const ticker = form.ticker.toUpperCase().trim();
+    const defaultPrefix =
+      form.assetType === 'cedear'
+        ? `CEDEAR ${ticker}`
+        : form.assetType === 'bonos'
+        ? `BONO ${ticker}`
+        : form.assetType === 'corporativos'
+        ? `ON ${ticker}`
+        : form.assetType === 'letras'
+        ? `LETRA ${ticker}`
+        : ticker;
     const name =
       form.name.trim() ||
-      (ticker
-        ? form.assetType === 'cedear'
-          ? `CEDEAR ${ticker}`
-          : ticker
-        : ASSET_TYPES[form.assetType]?.fullLabel);
+      (ticker ? defaultPrefix : ASSET_TYPES[form.assetType]?.fullLabel);
     if (!name) return;
 
     let newAsset;
@@ -1093,13 +1141,19 @@ export default function PortfolioSection({
             ))}
           </div>
 
-          {form.assetType === 'cripto' || form.assetType === 'cedear' ? (
+          {UNIT_BASED_TYPES.has(form.assetType) ? (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6">
               <input
                 type="text"
                 placeholder={
                   form.assetType === 'cripto'
                     ? 'Ticker (BTC, ETH, USDT)'
+                    : form.assetType === 'bonos'
+                    ? 'Ticker (AL30, GD30, AE38)'
+                    : form.assetType === 'corporativos'
+                    ? 'Ticker (YMCQO, MRCAO)'
+                    : form.assetType === 'letras'
+                    ? 'Ticker (S31E6, S28F6)'
                     : 'Ticker (AMZN, NVDA, SPY)'
                 }
                 value={form.ticker}
@@ -1111,7 +1165,15 @@ export default function PortfolioSection({
               />
               <input
                 type="text"
-                placeholder="Descripción (ej. CEDEAR AMAZON)"
+                placeholder={
+                  form.assetType === 'bonos'
+                    ? 'Descripción (ej. BONO REP. ARG. 2030)'
+                    : form.assetType === 'corporativos'
+                    ? 'Descripción (ej. ON YPF CLASE XVI)'
+                    : form.assetType === 'letras'
+                    ? 'Descripción (ej. LECAP VTO ENE 2026)'
+                    : 'Descripción (ej. CEDEAR AMAZON)'
+                }
                 value={form.name}
                 onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
                 className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"

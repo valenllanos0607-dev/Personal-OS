@@ -136,10 +136,6 @@ export default function Navigation({
             />
             <span>Ajustes</span>
           </button>
-
-          <div className="px-2.5 pt-1 text-[11px] text-zinc-600">
-            Guardado local automático
-          </div>
         </div>
       </aside>
 
