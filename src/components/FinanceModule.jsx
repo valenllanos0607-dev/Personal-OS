@@ -119,6 +119,8 @@ export default function FinanceModule({
   categories = FINANCE_CATEGORIES,
   incomingSharedText = '',
   onConsumeSharedText,
+  incomingSharedImage = null,
+  onConsumeSharedImage,
 }) {
   const [subTab, setSubTab] = useState('movimientos');
 
@@ -173,12 +175,12 @@ export default function FinanceModule({
 
   const usdReference = finance.usdReference || 'mep';
 
-  // Auto-open WalletImportModal when shared receipt text arrives from Android
+  // Auto-open WalletImportModal when shared receipt text or image arrives from Android
   useEffect(() => {
-    if (incomingSharedText) {
+    if (incomingSharedText || incomingSharedImage) {
       setShowWalletModal(true);
     }
-  }, [incomingSharedText]);
+  }, [incomingSharedText, incomingSharedImage]);
 
   // Fetch live DolarAPI rates on mount & on manual refresh
   const handleRefreshDolar = async () => {
@@ -1423,7 +1425,7 @@ export default function FinanceModule({
         </div>
       )}
 
-      {/* Sub-tab 4: Real-time Portfolio Tracker */}
+      {/* Sub-tab 4: Real-time Balanz Portfolio Tracker */}
       {subTab === 'ahorros' && (
         <PortfolioSection
           assets={finance.assets}
@@ -1432,6 +1434,16 @@ export default function FinanceModule({
               ...prev,
               assets:
                 typeof updater === 'function' ? updater(prev.assets) : updater,
+            }))
+          }
+          portfolioHistory={finance.portfolioHistory || []}
+          onChangePortfolioHistory={(updater) =>
+            setFinance((prev) => ({
+              ...prev,
+              portfolioHistory:
+                typeof updater === 'function'
+                  ? updater(prev.portfolioHistory || [])
+                  : updater,
             }))
           }
           usdRate={effectiveUsdRate}
@@ -1589,6 +1601,8 @@ export default function FinanceModule({
         onConfirmTransactions={handleConfirmWalletImports}
         initialSharedText={incomingSharedText}
         onConsumeSharedText={onConsumeSharedText}
+        initialSharedImage={incomingSharedImage}
+        onConsumeSharedImage={onConsumeSharedImage}
       />
     </div>
   );

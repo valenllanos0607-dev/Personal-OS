@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Coins,
+  FileText,
   Landmark,
   Pencil,
   Percent,
   Plus,
   RefreshCw,
+  Star,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -14,35 +19,57 @@ import {
   X,
 } from 'lucide-react';
 import {
+  Area,
+  AreaChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   CRYPTO_SYMBOL_TO_COINGECKO,
   fetchLiveCryptoPrices,
   formatTimeHHMM,
   readCryptoCache,
   resolveCoinGeckoId,
 } from '../utils/marketData.js';
-import { createId, formatARS, formatUSD } from '../utils/storage.js';
+import {
+  createId,
+  formatARS,
+  formatCompactARS,
+  formatShortDate,
+  formatUSD,
+  getTodayISO,
+  parseLocalISO,
+} from '../utils/storage.js';
 
 export const ASSET_TYPES = {
+  cedear: {
+    id: 'cedear',
+    label: 'Cedears',
+    fullLabel: 'CEDEARs / Acciones',
+    barClass: 'bg-lime-400',
+    accentBorderLeft: 'border-l-lime-400',
+    dotClass: 'bg-lime-400',
+    badgeClass: 'border-lime-500/25 bg-lime-500/10 text-lime-300',
+    icon: TrendingUp,
+  },
   cripto: {
     id: 'cripto',
     label: 'Cripto',
+    fullLabel: 'Cripto',
     barClass: 'bg-amber-400',
+    accentBorderLeft: 'border-l-amber-400',
     dotClass: 'bg-amber-400',
     badgeClass: 'border-amber-500/25 bg-amber-500/10 text-amber-300',
     icon: Coins,
   },
-  cedear: {
-    id: 'cedear',
-    label: 'CEDEARs / Acciones',
-    barClass: 'bg-sky-400',
-    dotClass: 'bg-sky-400',
-    badgeClass: 'border-sky-500/25 bg-sky-500/10 text-sky-300',
-    icon: TrendingUp,
-  },
   fci: {
     id: 'fci',
-    label: 'FCI / MP / NX',
+    label: 'FCI / Remuneradas',
+    fullLabel: 'FCI / MP / NX',
     barClass: 'bg-violet-400',
+    accentBorderLeft: 'border-l-violet-400',
     dotClass: 'bg-violet-400',
     badgeClass: 'border-violet-500/25 bg-violet-500/10 text-violet-300',
     icon: Percent,
@@ -50,7 +77,9 @@ export const ASSET_TYPES = {
   plazo_fijo: {
     id: 'plazo_fijo',
     label: 'Plazo Fijo',
+    fullLabel: 'Plazo Fijo',
     barClass: 'bg-cyan-400',
+    accentBorderLeft: 'border-l-cyan-400',
     dotClass: 'bg-cyan-400',
     badgeClass: 'border-cyan-500/25 bg-cyan-500/10 text-cyan-300',
     icon: Landmark,
@@ -58,12 +87,35 @@ export const ASSET_TYPES = {
   efectivo: {
     id: 'efectivo',
     label: 'Efectivo / Liquidez',
+    fullLabel: 'Efectivo / Liquidez',
     barClass: 'bg-emerald-400',
+    accentBorderLeft: 'border-l-emerald-400',
     dotClass: 'bg-emerald-400',
     badgeClass: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
     icon: Wallet,
   },
 };
+
+function formatBalanzDate(iso) {
+  if (!iso) return '—';
+  const [y, m, d] = String(iso).split('-');
+  if (!y || !m || !d) return iso;
+  return `${d}/${m}/${y}`;
+}
+
+function calcDaysHeld(purchaseDateISO, explicitDpt) {
+  if (Number.isFinite(Number(explicitDpt)) && Number(explicitDpt) > 0) {
+    return Math.round(Number(explicitDpt));
+  }
+  if (!purchaseDateISO) return 30;
+  const start = parseLocalISO(purchaseDateISO);
+  const now = new Date();
+  const diff = Math.max(
+    1,
+    Math.round((now.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
+  );
+  return diff;
+}
 
 export function normalizeAsset(asset) {
   if (!asset) return null;
@@ -71,8 +123,10 @@ export function normalizeAsset(asset) {
   const t = String(asset.type || asset.name || '').toLowerCase();
   let assetType = 'efectivo';
   if (/(cripto|btc|eth|usdt|sol|crypto)/.test(t)) assetType = 'cripto';
-  else if (/(cedear|accion|spy|qqq|inversion)/.test(t)) assetType = 'cedear';
-  else if (/(fci|fondo|mercado pago|naranja|remunerada)/.test(t)) assetType = 'fci';
+  else if (/(cedear|accion|spy|qqq|amzn|nvda|googl|gld|inversion)/.test(t))
+    assetType = 'cedear';
+  else if (/(fci|fondo|mercado pago|naranja|remunerada)/.test(t))
+    assetType = 'fci';
   else if (/(plazo fijo)/.test(t)) assetType = 'plazo_fijo';
 
   return {
@@ -95,7 +149,8 @@ export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
   let costNative = 0;
   let liveUnitPrice = null;
   let change24h = null;
-  let effectiveUnitPrice = Number(asset.currentPrice) || Number(asset.avgPrice) || 0;
+  let effectiveUnitPrice =
+    Number(asset.currentPrice) || Number(asset.avgPrice) || 0;
 
   if (isUnitBased) {
     const qty = Number(asset.quantity) || 0;
@@ -109,16 +164,33 @@ export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
     }
     currentNative = qty * effectiveUnitPrice;
     const avg = Number(asset.avgPrice) || effectiveUnitPrice;
-    costNative = qty * avg;
+    costNative =
+      Number(asset.initialValue) > 0 ? Number(asset.initialValue) : qty * avg;
   } else {
     currentNative = Number(asset.amount) || 0;
-    costNative = currentNative;
+    costNative =
+      Number(asset.initialValue) > 0
+        ? Number(asset.initialValue)
+        : currentNative;
   }
 
   const currentARS = toARS(currentNative, asset.currency);
   const costARS = toARS(costNative, asset.currency);
+  const pnlNative = currentNative - costNative;
   const pnlARS = currentARS - costARS;
-  const pnlPct = costARS > 0 ? (pnlARS / costARS) * 100 : 0;
+  const pnlPct = costNative > 0 ? (pnlNative / costNative) * 100 : 0;
+
+  const dpt = calcDaysHeld(asset.purchaseDate, asset.dpt);
+  const computedTna =
+    asset.assetType === 'fci' || asset.assetType === 'plazo_fijo'
+      ? Number(asset.tna) || 0
+      : dpt > 0
+      ? (pnlPct / dpt) * 365
+      : 0;
+
+  const dailyVarPct =
+    change24h !== null ? change24h : Number(asset.dailyVariationPct) || 0;
+  const dailyVarAbs = (currentNative * dailyVarPct) / 100;
 
   const monthlyYieldARS =
     (asset.assetType === 'fci' || asset.assetType === 'plazo_fijo') &&
@@ -132,19 +204,32 @@ export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
     effectiveUnitPrice,
     liveUnitPrice,
     change24h,
+    dailyVarPct,
+    dailyVarAbs,
     currentNative,
+    costNative,
+    pnlNative,
     currentARS,
     currentUSD: rate > 0 ? currentARS / rate : 0,
     costARS,
     pnlARS,
     pnlPct,
+    dpt,
+    tna: computedTna,
     monthlyYieldARS,
   };
+}
+
+function formatMoney(amount, currency, decimals = false) {
+  if (currency === 'USD') return formatUSD(amount, { showDecimals: decimals });
+  return formatARS(amount, { showDecimals: decimals });
 }
 
 export default function PortfolioSection({
   assets,
   onChangeAssets,
+  portfolioHistory = [],
+  onChangePortfolioHistory,
   usdRate,
   cryptoPrices,
   setCryptoPrices,
@@ -156,19 +241,30 @@ export default function PortfolioSection({
   );
   const [cryptoError, setCryptoError] = useState('');
 
+  // Collapsed state per Balanz accordion group + Progreso histórico
+  const [collapsedGroups, setCollapsedGroups] = useState({});
+  const [showHistoryAccordion, setShowHistoryAccordion] = useState(false);
+
+  // Quick inline edit modal/row
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState({});
 
+  // Detailed Analysis Drawer / Modal (Balanz research per ticker)
+  const [analysisAssetId, setAnalysisAssetId] = useState(null);
+  const [newLogNote, setNewLogNote] = useState('');
+
   const [form, setForm] = useState({
-    assetType: 'cripto',
+    assetType: 'cedear',
+    ticker: '',
     name: '',
-    ticker: 'BTC',
     quantity: '',
     avgPrice: '',
     currentPrice: '',
+    purchaseDate: getTodayISO(),
+    dpt: '',
     amount: '',
     tna: '34',
-    currency: 'USD',
+    currency: 'ARS',
   });
 
   const normalizedAssets = useMemo(
@@ -192,7 +288,7 @@ export default function PortfolioSection({
       setCryptoPrices(res.prices || {});
       setCryptoUpdatedAt(res.fetchedAt);
     } catch {
-      setCryptoError('No se pudo actualizar CoinGecko; usando último valor guardado.');
+      setCryptoError('Sin acceso a CoinGecko · usando último precio guardado.');
     } finally {
       setLoadingCrypto(false);
     }
@@ -215,13 +311,17 @@ export default function PortfolioSection({
 
     const byType = Object.values(ASSET_TYPES)
       .map((t) => {
-        const valueARS = valuations
-          .filter((v) => v.asset.assetType === t.id)
-          .reduce((s, v) => s + v.currentARS, 0);
+        const items = valuations.filter((v) => v.asset.assetType === t.id);
+        const valueARS = items.reduce((s, v) => s + v.currentARS, 0);
         const pct = totalARS > 0 ? (valueARS / totalARS) * 100 : 0;
-        return { ...t, valueARS, pct };
+
+        // Sub-group by currency (Pesos / Dólares) just like Balanz
+        const pesos = items.filter((v) => v.asset.currency !== 'USD');
+        const dolares = items.filter((v) => v.asset.currency === 'USD');
+
+        return { ...t, items, pesos, dolares, valueARS, pct };
       })
-      .filter((t) => t.valueARS > 0);
+      .filter((t) => t.items.length > 0);
 
     return {
       valuations,
@@ -234,12 +334,18 @@ export default function PortfolioSection({
     };
   }, [normalizedAssets, usdRate, cryptoPrices]);
 
+  const analysisValuation = useMemo(
+    () =>
+      summary.valuations.find((v) => v.asset.id === analysisAssetId) || null,
+    [summary.valuations, analysisAssetId]
+  );
+
   const handleTypeSelect = (nextType) => {
     setForm((p) => ({
       ...p,
       assetType: nextType,
-      currency: nextType === 'cripto' ? 'USD' : nextType === 'efectivo' ? p.currency : 'ARS',
-      ticker: nextType === 'cripto' ? 'BTC' : nextType === 'cedear' ? 'SPY' : '',
+      currency: nextType === 'cripto' ? 'USD' : 'ARS',
+      ticker: nextType === 'cripto' ? 'BTC' : nextType === 'cedear' ? '' : '',
     }));
   };
 
@@ -248,9 +354,14 @@ export default function PortfolioSection({
     const isUnit = form.assetType === 'cripto' || form.assetType === 'cedear';
     const isYield = form.assetType === 'fci' || form.assetType === 'plazo_fijo';
 
+    const ticker = form.ticker.toUpperCase().trim();
     const name =
       form.name.trim() ||
-      (form.ticker ? form.ticker.toUpperCase() : ASSET_TYPES[form.assetType]?.label);
+      (ticker
+        ? form.assetType === 'cedear'
+          ? `CEDEAR ${ticker}`
+          : ticker
+        : ASSET_TYPES[form.assetType]?.fullLabel);
     if (!name) return;
 
     let newAsset;
@@ -258,26 +369,31 @@ export default function PortfolioSection({
       const qty = Number.parseFloat(String(form.quantity).replace(',', '.'));
       const avg = Number.parseFloat(String(form.avgPrice).replace(',', '.'));
       const cur = Number.parseFloat(String(form.currentPrice).replace(',', '.'));
+      const dptVal = Number.parseInt(String(form.dpt), 10);
       if (!Number.isFinite(qty) || qty <= 0) return;
 
-      const ticker = form.ticker.toUpperCase().trim();
       const cgId =
         form.assetType === 'cripto' ? resolveCoinGeckoId(ticker) : undefined;
-      const liveFallback = cgId && cryptoPrices[cgId]?.usd ? cryptoPrices[cgId].usd : 0;
+      const liveFallback =
+        cgId && cryptoPrices[cgId]?.usd ? cryptoPrices[cgId].usd : 0;
 
       newAsset = {
         id: createId('asset'),
         name,
         assetType: form.assetType,
-        ticker,
+        ticker: ticker || name.slice(0, 5).toUpperCase(),
         coinGeckoId: cgId || undefined,
         quantity: qty,
-        avgPrice: Number.isFinite(avg) && avg > 0 ? avg : liveFallback || cur || 0,
+        avgPrice:
+          Number.isFinite(avg) && avg > 0 ? avg : liveFallback || cur || 0,
         currentPrice:
           Number.isFinite(cur) && cur > 0
             ? cur
             : liveFallback || (Number.isFinite(avg) ? avg : 0),
+        purchaseDate: form.purchaseDate || getTodayISO(),
+        dpt: Number.isFinite(dptVal) && dptVal > 0 ? dptVal : undefined,
         currency: form.currency,
+        analysis: {},
       };
     } else {
       const amt = Number.parseFloat(String(form.amount).replace(',', '.'));
@@ -286,24 +402,29 @@ export default function PortfolioSection({
       newAsset = {
         id: createId('asset'),
         name,
+        ticker: ticker || (form.assetType === 'fci' ? 'FCI' : form.currency),
         assetType: form.assetType,
         amount: amt,
+        purchaseDate: form.purchaseDate || getTodayISO(),
         tna: isYield && Number.isFinite(tna) && tna > 0 ? tna : undefined,
         currency: form.currency,
+        analysis: {},
       };
     }
 
     onChangeAssets((prev) => [...prev, newAsset]);
     setForm({
-      assetType: 'cripto',
+      assetType: 'cedear',
+      ticker: '',
       name: '',
-      ticker: 'BTC',
       quantity: '',
       avgPrice: '',
       currentPrice: '',
+      purchaseDate: getTodayISO(),
+      dpt: '',
       amount: '',
       tna: '34',
-      currency: 'USD',
+      currency: 'ARS',
     });
     setShowAddForm(false);
   };
@@ -314,6 +435,9 @@ export default function PortfolioSection({
       quantity: v.asset.quantity ?? '',
       avgPrice: v.asset.avgPrice ?? '',
       currentPrice: v.asset.currentPrice ?? v.effectiveUnitPrice ?? '',
+      purchaseDate: v.asset.purchaseDate || getTodayISO(),
+      dpt: v.asset.dpt ?? '',
+      dailyVariationPct: v.asset.dailyVariationPct ?? '0',
       amount: v.asset.amount ?? '',
       tna: v.asset.tna ?? '',
     });
@@ -323,34 +447,512 @@ export default function PortfolioSection({
     onChangeAssets((prev) =>
       prev.map((a) => {
         if (a.id !== v.asset.id) return a;
+        const dptVal = Number.parseInt(String(editDraft.dpt), 10);
+        const dailyVar = Number.parseFloat(
+          String(editDraft.dailyVariationPct).replace(',', '.')
+        );
         if (v.isUnitBased) {
-          const qty = Number.parseFloat(String(editDraft.quantity).replace(',', '.'));
-          const avg = Number.parseFloat(String(editDraft.avgPrice).replace(',', '.'));
-          const cur = Number.parseFloat(String(editDraft.currentPrice).replace(',', '.'));
+          const qty = Number.parseFloat(
+            String(editDraft.quantity).replace(',', '.')
+          );
+          const avg = Number.parseFloat(
+            String(editDraft.avgPrice).replace(',', '.')
+          );
+          const cur = Number.parseFloat(
+            String(editDraft.currentPrice).replace(',', '.')
+          );
           return {
             ...a,
             quantity: Number.isFinite(qty) && qty >= 0 ? qty : a.quantity,
             avgPrice: Number.isFinite(avg) && avg >= 0 ? avg : a.avgPrice,
-            currentPrice: Number.isFinite(cur) && cur >= 0 ? cur : a.currentPrice,
+            currentPrice:
+              Number.isFinite(cur) && cur >= 0 ? cur : a.currentPrice,
+            purchaseDate: editDraft.purchaseDate || a.purchaseDate,
+            dpt: Number.isFinite(dptVal) && dptVal > 0 ? dptVal : undefined,
+            dailyVariationPct: Number.isFinite(dailyVar) ? dailyVar : 0,
+            initialValue: undefined,
           };
         }
-        const amt = Number.parseFloat(String(editDraft.amount).replace(',', '.'));
+        const amt = Number.parseFloat(
+          String(editDraft.amount).replace(',', '.')
+        );
         const tna = Number.parseFloat(String(editDraft.tna).replace(',', '.'));
         return {
           ...a,
           amount: Number.isFinite(amt) && amt >= 0 ? amt : a.amount,
           tna: Number.isFinite(tna) && tna >= 0 ? tna : a.tna,
+          purchaseDate: editDraft.purchaseDate || a.purchaseDate,
         };
       })
     );
     setEditingId(null);
   };
 
-  const handleDeleteAsset = (id) => {
-    onChangeAssets((prev) => prev.filter((a) => a.id !== id));
+  const updateAssetAnalysis = (assetId, patch) => {
+    onChangeAssets((prev) =>
+      prev.map((a) =>
+        a.id === assetId
+          ? {
+              ...a,
+              analysis: {
+                ...(a.analysis || {}),
+                ...patch,
+                updatedAt: getTodayISO(),
+              },
+            }
+          : a
+      )
+    );
   };
 
+  const handleAddAnalysisNote = (assetId) => {
+    const text = newLogNote.trim();
+    if (!text) return;
+    onChangeAssets((prev) =>
+      prev.map((a) => {
+        if (a.id !== assetId) return a;
+        const curNotes = a.analysis?.journal || [];
+        return {
+          ...a,
+          analysis: {
+            ...(a.analysis || {}),
+            journal: [
+              { id: createId('an'), date: getTodayISO(), text },
+              ...curNotes,
+            ],
+            updatedAt: getTodayISO(),
+          },
+        };
+      })
+    );
+    setNewLogNote('');
+  };
+
+  const handleDeleteAnalysisNote = (assetId, noteId) => {
+    onChangeAssets((prev) =>
+      prev.map((a) => {
+        if (a.id !== assetId) return a;
+        return {
+          ...a,
+          analysis: {
+            ...(a.analysis || {}),
+            journal: (a.analysis?.journal || []).filter((n) => n.id !== noteId),
+          },
+        };
+      })
+    );
+  };
+
+  const handleDeleteAsset = (id) => {
+    onChangeAssets((prev) => prev.filter((a) => a.id !== id));
+    if (analysisAssetId === id) setAnalysisAssetId(null);
+  };
+
+  const handleSnapshotPortfolio = () => {
+    const today = getTodayISO();
+    onChangePortfolioHistory?.((prev) => {
+      const filtered = (prev || []).filter((p) => p.date !== today);
+      return [
+        ...filtered,
+        {
+          date: today,
+          totalARS: Math.round(summary.totalARS),
+          totalUSD: Math.round(summary.totalUSD),
+        },
+      ].sort((a, b) => a.date.localeCompare(b.date));
+    });
+    setShowHistoryAccordion(true);
+  };
+
+  const historyChartData = useMemo(() => {
+    const base = [...(portfolioHistory || [])];
+    const today = getTodayISO();
+    const hasToday = base.some((p) => p.date === today);
+    if (!hasToday && summary.totalARS > 0) {
+      base.push({
+        date: today,
+        totalARS: Math.round(summary.totalARS),
+        totalUSD: Math.round(summary.totalUSD),
+      });
+    }
+    return base
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((p) => ({
+        ...p,
+        label: formatShortDate(p.date),
+      }));
+  }, [portfolioHistory, summary.totalARS, summary.totalUSD]);
+
   const pnlPositive = summary.totalPnlARS >= 0;
+
+  const renderCurrencySubtable = (currencyLabel, rows, currencyCode) => {
+    if (!rows || rows.length === 0) return null;
+    const sumActual = rows.reduce((s, v) => s + v.currentNative, 0);
+    const sumInitial = rows.reduce((s, v) => s + v.costNative, 0);
+    const sumPnl = sumActual - sumInitial;
+
+    return (
+      <div key={currencyLabel}>
+        {/* Currency Sub-header (Pesos / Dólares — exact Balanz layout) */}
+        <div className="bg-[#121318] border-y border-[#1E2028] px-4 py-2 text-xs font-medium text-zinc-300">
+          {currencyLabel}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[920px] border-collapse text-left">
+            <thead>
+              <tr className="border-b border-[#1A1C22] bg-[#0B0C0F] text-[11px] font-medium text-zinc-400">
+                <th className="py-2.5 pl-4 pr-3">Ticker</th>
+                <th className="py-2.5 px-3">Descripción</th>
+                <th className="py-2.5 px-3 text-right">Nominales</th>
+                <th className="py-2.5 px-3 text-right">Precio</th>
+                <th className="py-2.5 px-3 text-center">Fecha</th>
+                <th className="py-2.5 px-3 text-right bg-[#111218]">V. Actual</th>
+                <th className="py-2.5 px-3 text-right bg-[#111218]">V. Inicial</th>
+                <th className="py-2.5 px-3 text-right bg-[#111218]">Rendimiento</th>
+                <th className="py-2.5 px-3 text-right">Variación (%)</th>
+                <th className="py-2.5 px-3 text-right">% de R.</th>
+                <th className="py-2.5 px-3 text-right">DPT</th>
+                <th className="py-2.5 px-3 text-right">TNA</th>
+                <th className="py-2.5 pl-2 pr-3 text-right">Análisis</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#16171D] text-xs">
+              {rows.map((v) => {
+                const isGain = v.pnlNative >= 0;
+                const hasAnalysis = Boolean(
+                  v.asset.analysis?.thesis ||
+                    v.asset.analysis?.targetPrice ||
+                    (v.asset.analysis?.journal?.length || 0) > 0
+                );
+                const isEditing = editingId === v.asset.id;
+
+                return (
+                  <tr
+                    key={v.asset.id}
+                    className="group transition-colors hover:bg-[#101116]"
+                  >
+                    <td className="py-3 pl-4 pr-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setAnalysisAssetId(v.asset.id)}
+                        className="mono-num inline-flex items-center gap-1.5 font-medium text-sky-400 hover:text-sky-300 hover:underline cursor-pointer"
+                        title="Abrir análisis detallado del activo"
+                      >
+                        <span>
+                          {v.asset.ticker ||
+                            v.asset.name.slice(0, 5).toUpperCase()}
+                        </span>
+                        {hasAnalysis && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                        )}
+                      </button>
+                    </td>
+                    <td className="py-3 px-3 text-zinc-200 max-w-[210px] truncate">
+                      {v.asset.name}
+                    </td>
+                    <td className="mono-num py-3 px-3 text-right text-zinc-200">
+                      {v.isUnitBased ? v.asset.quantity : '—'}
+                    </td>
+                    <td className="mono-num py-3 px-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isEditing ? setEditingId(null) : startEdit(v)
+                        }
+                        className="text-sky-400/90 hover:text-sky-300 hover:underline cursor-pointer"
+                        title="Tocá para actualizar precio o nominales"
+                      >
+                        {v.isUnitBased
+                          ? formatMoney(
+                              v.effectiveUnitPrice,
+                              v.asset.currency,
+                              true
+                            )
+                          : formatMoney(v.currentNative, v.asset.currency)}
+                      </button>
+                    </td>
+                    <td className="mono-num py-3 px-3 text-center text-zinc-400">
+                      {formatBalanzDate(v.asset.purchaseDate || getTodayISO())}
+                    </td>
+                    <td className="mono-num py-3 px-3 text-right font-medium text-zinc-100 bg-[#101117]">
+                      {formatMoney(v.currentNative, v.asset.currency)}
+                    </td>
+                    <td className="mono-num py-3 px-3 text-right text-zinc-400 bg-[#101117]">
+                      {formatMoney(v.costNative, v.asset.currency)}
+                    </td>
+                    <td
+                      className={`mono-num py-3 px-3 text-right font-medium bg-[#101117] ${
+                        v.pnlNative === 0
+                          ? 'text-zinc-400'
+                          : isGain
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {formatMoney(v.pnlNative, v.asset.currency)}
+                    </td>
+                    <td
+                      className={`mono-num py-3 px-3 text-right ${
+                        v.dailyVarPct > 0
+                          ? 'text-emerald-400'
+                          : v.dailyVarPct < 0
+                          ? 'text-rose-400'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {v.dailyVarAbs.toFixed(2)} ({v.dailyVarPct.toFixed(2)}%)
+                    </td>
+                    <td
+                      className={`mono-num py-3 px-3 text-right ${
+                        v.pnlPct === 0
+                          ? 'text-zinc-400'
+                          : isGain
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {v.pnlPct.toFixed(2).replace('.', ',')}%
+                    </td>
+                    <td className="mono-num py-3 px-3 text-right text-zinc-300">
+                      {v.dpt}
+                    </td>
+                    <td
+                      className={`mono-num py-3 px-3 text-right ${
+                        v.tna > 0
+                          ? 'text-zinc-200'
+                          : v.tna < 0
+                          ? 'text-rose-400'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {v.tna.toFixed(2).replace('.', ',')}%
+                    </td>
+                    <td className="py-3 pl-2 pr-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setAnalysisAssetId(v.asset.id)}
+                          className={`rounded-lg p-1.5 transition-colors cursor-pointer ${
+                            hasAnalysis
+                              ? 'text-emerald-400 hover:bg-emerald-500/15'
+                              : 'text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200'
+                          }`}
+                          title="Análisis detallado"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            isEditing ? setEditingId(null) : startEdit(v)
+                          }
+                          className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
+                          title="Editar tenencia"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAsset(v.asset.id)}
+                          className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800 hover:text-rose-400 cursor-pointer"
+                          title="Eliminar activo"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {/* Totales Row (exact Balanz layout) */}
+              <tr className="bg-[#0B0C10] border-t border-[#22242D] text-xs font-medium">
+                <td colSpan={5} className="py-3 pr-4 text-right text-zinc-400">
+                  Totales
+                </td>
+                <td className="mono-num py-3 px-3 text-right text-sky-300 bg-[#12141B]">
+                  {formatMoney(sumActual, currencyCode)}
+                </td>
+                <td className="mono-num py-3 px-3 text-right text-sky-300/80 bg-[#12141B]">
+                  {formatMoney(sumInitial, currencyCode)}
+                </td>
+                <td
+                  className={`mono-num py-3 px-3 text-right bg-[#12141B] ${
+                    sumPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {formatMoney(sumPnl, currencyCode)}
+                </td>
+                <td colSpan={5} />
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        {/* Inline Edit Drawer if one of the rows in this table is being edited */}
+        {rows.map((v) => {
+          if (editingId !== v.asset.id) return null;
+          return (
+            <div
+              key={`edit_${v.asset.id}`}
+              className="border-t border-[#24242E] bg-[#08080C] px-4 py-3 flex flex-wrap items-end gap-2.5"
+            >
+              <span className="text-xs font-medium text-sky-300 mr-1 self-center">
+                Editando {v.asset.ticker || v.asset.name}:
+              </span>
+              {v.isUnitBased ? (
+                <>
+                  <div className="w-24">
+                    <label className="block text-[10px] text-zinc-500 mb-1">
+                      Nominales
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editDraft.quantity}
+                      onChange={(e) =>
+                        setEditDraft((p) => ({ ...p, quantity: e.target.value }))
+                      }
+                      className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div className="w-28">
+                    <label className="block text-[10px] text-zinc-500 mb-1">
+                      Precio compra
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editDraft.avgPrice}
+                      onChange={(e) =>
+                        setEditDraft((p) => ({ ...p, avgPrice: e.target.value }))
+                      }
+                      className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div className="w-28">
+                    <label className="block text-[10px] text-zinc-500 mb-1">
+                      Precio actual
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editDraft.currentPrice}
+                      onChange={(e) =>
+                        setEditDraft((p) => ({
+                          ...p,
+                          currentPrice: e.target.value,
+                        }))
+                      }
+                      className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div className="w-20">
+                    <label className="block text-[10px] text-zinc-500 mb-1">
+                      DPT (días)
+                    </label>
+                    <input
+                      type="number"
+                      value={editDraft.dpt}
+                      placeholder="Auto"
+                      onChange={(e) =>
+                        setEditDraft((p) => ({ ...p, dpt: e.target.value }))
+                      }
+                      className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div className="w-24">
+                    <label className="block text-[10px] text-zinc-500 mb-1">
+                      Var. día %
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={editDraft.dailyVariationPct}
+                      onChange={(e) =>
+                        setEditDraft((p) => ({
+                          ...p,
+                          dailyVariationPct: e.target.value,
+                        }))
+                      }
+                      className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="w-32">
+                    <label className="block text-[10px] text-zinc-500 mb-1">
+                      Saldo ({v.asset.currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editDraft.amount}
+                      onChange={(e) =>
+                        setEditDraft((p) => ({ ...p, amount: e.target.value }))
+                      }
+                      className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  {(v.asset.assetType === 'fci' ||
+                    v.asset.assetType === 'plazo_fijo') && (
+                    <div className="w-24">
+                      <label className="block text-[10px] text-zinc-500 mb-1">
+                        TNA %
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={editDraft.tna}
+                        onChange={(e) =>
+                          setEditDraft((p) => ({ ...p, tna: e.target.value }))
+                        }
+                        className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="w-32">
+                <label className="block text-[10px] text-zinc-500 mb-1">
+                  Fecha
+                </label>
+                <input
+                  type="date"
+                  value={editDraft.purchaseDate}
+                  onChange={(e) =>
+                    setEditDraft((p) => ({ ...p, purchaseDate: e.target.value }))
+                  }
+                  className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => saveEdit(v)}
+                  className="flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Guardar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingId(null)}
+                  className="rounded-lg border border-[#24242C] px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -359,7 +961,7 @@ export default function PortfolioSection({
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <p className="text-xs font-medium text-zinc-400">
-              Valor total del portfolio
+              Valor total del portfolio (Balanz + cuentas)
             </p>
             <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <p className="mono-num text-2xl sm:text-3xl font-semibold tracking-tight text-white">
@@ -390,7 +992,7 @@ export default function PortfolioSection({
               </span>
               <span className="mono-num opacity-80">
                 ({pnlPositive ? '+' : ''}
-                {summary.totalPnlPct.toFixed(1).replace('.', ',')}%)
+                {summary.totalPnlPct.toFixed(2).replace('.', ',')}%)
               </span>
             </div>
 
@@ -411,7 +1013,7 @@ export default function PortfolioSection({
                   key={seg.id}
                   style={{ width: `${Math.max(2, seg.pct)}%` }}
                   className={`${seg.barClass} transition-all duration-300`}
-                  title={`${seg.label}: ${seg.pct.toFixed(1)}%`}
+                  title={`${seg.fullLabel}: ${seg.pct.toFixed(1)}%`}
                 />
               ))}
             </div>
@@ -434,9 +1036,9 @@ export default function PortfolioSection({
         )}
       </section>
 
-      {/* Actions Bar */}
+      {/* Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs text-zinc-500">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
           {cryptoIds.length > 0 && (
             <button
               type="button"
@@ -448,11 +1050,14 @@ export default function PortfolioSection({
                 className={`h-3 w-3 ${loadingCrypto ? 'animate-spin' : ''}`}
               />
               <span>
-                Cripto en vivo
+                Cripto CoinGecko
                 {cryptoUpdatedAt ? ` · ${formatTimeHHMM(cryptoUpdatedAt)}` : ''}
               </span>
             </button>
           )}
+          <span className="text-[11px] text-zinc-500">
+            Tocá cualquier ticker para abrir su análisis detallado
+          </span>
           {cryptoError && (
             <span className="text-[11px] text-amber-400">{cryptoError}</span>
           )}
@@ -470,10 +1075,7 @@ export default function PortfolioSection({
 
       {/* Add Asset Form */}
       {showAddForm && (
-        <form
-          onSubmit={handleAddAsset}
-          className="surface-card p-4 space-y-3.5"
-        >
+        <form onSubmit={handleAddAsset} className="surface-card p-4 space-y-3.5">
           <div className="flex flex-wrap gap-1.5">
             {Object.values(ASSET_TYPES).map((t) => (
               <button
@@ -486,7 +1088,7 @@ export default function PortfolioSection({
                     : 'border-[#22222A] bg-[#08080A] text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                {t.label}
+                {t.fullLabel}
               </button>
             ))}
           </div>
@@ -496,7 +1098,9 @@ export default function PortfolioSection({
               <input
                 type="text"
                 placeholder={
-                  form.assetType === 'cripto' ? 'Ticker (BTC, ETH, USDT)' : 'Ticker (SPY, AAPL)'
+                  form.assetType === 'cripto'
+                    ? 'Ticker (BTC, ETH, USDT)'
+                    : 'Ticker (AMZN, NVDA, SPY)'
                 }
                 value={form.ticker}
                 onChange={(e) =>
@@ -507,18 +1111,20 @@ export default function PortfolioSection({
               />
               <input
                 type="text"
-                placeholder="Nombre (opcional)"
+                placeholder="Descripción (ej. CEDEAR AMAZON)"
                 value={form.name}
                 onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                className="rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
               />
               <input
                 type="number"
                 step="any"
                 inputMode="decimal"
-                placeholder="Cantidad"
+                placeholder="Nominales"
                 value={form.quantity}
-                onChange={(e) => setForm((p) => ({ ...p, quantity: e.target.value }))}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, quantity: e.target.value }))
+                }
                 required
                 className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
               />
@@ -526,9 +1132,11 @@ export default function PortfolioSection({
                 type="number"
                 step="any"
                 inputMode="decimal"
-                placeholder="Precio compra prom."
+                placeholder="Precio compra"
                 value={form.avgPrice}
-                onChange={(e) => setForm((p) => ({ ...p, avgPrice: e.target.value }))}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, avgPrice: e.target.value }))
+                }
                 className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
               />
               <div className="flex gap-1.5">
@@ -539,8 +1147,8 @@ export default function PortfolioSection({
                   placeholder={
                     form.assetType === 'cripto' &&
                     CRYPTO_SYMBOL_TO_COINGECKO[form.ticker]
-                      ? 'Auto (vivo)'
-                      : 'Precio actual'
+                      ? 'Auto'
+                      : 'Precio hoy'
                   }
                   value={form.currentPrice}
                   onChange={(e) =>
@@ -555,15 +1163,30 @@ export default function PortfolioSection({
                   }
                   className="rounded-xl border border-[#222228] bg-[#060608] px-2 py-2 text-xs text-zinc-200 outline-none"
                 >
-                  <option value="USD">USD</option>
                   <option value="ARS">ARS</option>
+                  <option value="USD">USD</option>
                 </select>
               </div>
+              <input
+                type="date"
+                value={form.purchaseDate}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, purchaseDate: e.target.value }))
+                }
+                className="mono-num sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-zinc-200 outline-none"
+              />
+              <input
+                type="number"
+                placeholder="DPT días (opcional, si no se calcula)"
+                value={form.dpt}
+                onChange={(e) => setForm((p) => ({ ...p, dpt: e.target.value }))}
+                className="mono-num sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-white placeholder:text-zinc-600 outline-none"
+              />
               <button
                 type="submit"
-                className="rounded-xl bg-white px-3 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+                className="sm:col-span-2 rounded-xl bg-white px-3 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
               >
-                Agregar
+                Agregar tenencia
               </button>
             </div>
           ) : (
@@ -572,7 +1195,7 @@ export default function PortfolioSection({
                 type="text"
                 placeholder={
                   form.assetType === 'fci'
-                    ? 'Ej. Mercado Pago / Naranja X'
+                    ? 'Ej. Balanz Ahorro / Mercado Pago'
                     : form.assetType === 'plazo_fijo'
                     ? 'Ej. Plazo Fijo Galicia'
                     : 'Ej. Caja de ahorro USD'
@@ -589,7 +1212,9 @@ export default function PortfolioSection({
                   inputMode="decimal"
                   placeholder="Saldo / Capital"
                   value={form.amount}
-                  onChange={(e) => setForm((p) => ({ ...p, amount: e.target.value }))}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, amount: e.target.value }))
+                  }
                   required
                   className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
                 />
@@ -612,7 +1237,9 @@ export default function PortfolioSection({
                     inputMode="decimal"
                     placeholder="TNA %"
                     value={form.tna}
-                    onChange={(e) => setForm((p) => ({ ...p, tna: e.target.value }))}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, tna: e.target.value }))
+                    }
                     className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] pl-3 pr-10 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
                   />
                   <span className="mono-num pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-zinc-500">
@@ -633,233 +1260,494 @@ export default function PortfolioSection({
         </form>
       )}
 
-      {/* Assets List */}
-      <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
-        {summary.valuations.length === 0 ? (
-          <div className="p-8 text-center text-sm text-zinc-500">
-            Agregá tus cuentas, criptos, CEDEARs o FCI para seguir tu patrimonio en
-            tiempo real.
+      {/* Balanz-style Collapsible Holding Tables */}
+      <div className="space-y-3.5">
+        {summary.byType.length === 0 ? (
+          <div className="surface-card p-8 text-center text-sm text-zinc-500">
+            Agregá tus CEDEARs de Balanz, criptos, FCI o cuentas para ver la
+            tabla detallada.
           </div>
         ) : (
-          summary.valuations.map((v) => {
-            const typeMeta = ASSET_TYPES[v.asset.assetType] || ASSET_TYPES.efectivo;
-            const isEditing = editingId === v.asset.id;
-            const isGain = v.pnlARS >= 0;
-
+          summary.byType.map((group) => {
+            const isCollapsed = Boolean(collapsedGroups[group.id]);
             return (
-              <div key={v.asset.id} className="px-4 py-3.5 space-y-2.5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium text-zinc-100 truncate">
-                        {v.asset.name}
-                      </span>
-                      <span
-                        className={`rounded-md border px-1.5 py-0.5 text-[10px] ${typeMeta.badgeClass}`}
-                      >
-                        {typeMeta.label}
-                      </span>
-                      {v.liveUnitPrice !== null && (
-                        <span className="mono-num rounded-md border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                          Vivo
-                          {v.change24h !== null
-                            ? ` ${v.change24h >= 0 ? '+' : ''}${v.change24h.toFixed(1)}%`
-                            : ''}
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="mono-num text-xs text-zinc-500">
-                      {v.isUnitBased ? (
-                        <>
-                          {v.asset.quantity} {v.asset.ticker || ''} ×{' '}
-                          {v.asset.currency === 'USD'
-                            ? formatUSD(v.effectiveUnitPrice)
-                            : formatARS(v.effectiveUnitPrice)}
-                          {v.asset.avgPrice ? (
-                            <span className="text-zinc-600">
-                              {' '}
-                              · Prom:{' '}
-                              {v.asset.currency === 'USD'
-                                ? formatUSD(v.asset.avgPrice)
-                                : formatARS(v.asset.avgPrice)}
-                            </span>
-                          ) : null}
-                        </>
-                      ) : v.asset.tna ? (
-                        <>
-                          TNA {v.asset.tna}% · Est. +
-                          {formatARS(v.monthlyYieldARS)}/mes
-                        </>
-                      ) : (
-                        <span>Liquidez ({v.asset.currency})</span>
-                      )}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right">
-                      <p className="mono-num text-sm font-medium text-white">
-                        {v.asset.currency === 'USD'
-                          ? formatUSD(v.currentNative)
-                          : formatARS(v.currentNative)}
-                      </p>
-                      <div className="flex items-center justify-end gap-2 mt-0.5">
-                        {v.asset.currency === 'USD' && (
-                          <span className="mono-num text-[11px] text-zinc-500">
-                            {formatARS(v.currentARS)}
-                          </span>
-                        )}
-                        {v.isUnitBased && Math.abs(v.pnlPct) >= 0.05 && (
-                          <span
-                            className={`mono-num text-[11px] ${
-                              isGain ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {isGain ? '+' : ''}
-                            {v.pnlPct.toFixed(1).replace('.', ',')}%
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => (isEditing ? setEditingId(null) : startEdit(v))}
-                      className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
-                      aria-label="Editar activo"
-                    >
-                      {isEditing ? (
-                        <X className="h-3.5 w-3.5" />
-                      ) : (
-                        <Pencil className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteAsset(v.asset.id)}
-                      className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800 hover:text-rose-400 cursor-pointer"
-                      aria-label="Eliminar activo"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Inline quick editor */}
-                {isEditing && (
-                  <div className="flex flex-wrap items-end gap-2 rounded-xl border border-[#24242C] bg-[#070709] p-3">
-                    {v.isUnitBased ? (
-                      <>
-                        <div className="w-24">
-                          <label className="block text-[10px] text-zinc-500 mb-1">
-                            Cantidad
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            value={editDraft.quantity}
-                            onChange={(e) =>
-                              setEditDraft((p) => ({
-                                ...p,
-                                quantity: e.target.value,
-                              }))
-                            }
-                            className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
-                          />
-                        </div>
-                        <div className="w-28">
-                          <label className="block text-[10px] text-zinc-500 mb-1">
-                            Compra prom.
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            value={editDraft.avgPrice}
-                            onChange={(e) =>
-                              setEditDraft((p) => ({
-                                ...p,
-                                avgPrice: e.target.value,
-                              }))
-                            }
-                            className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
-                          />
-                        </div>
-                        <div className="w-28">
-                          <label className="block text-[10px] text-zinc-500 mb-1">
-                            Precio actual
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            value={editDraft.currentPrice}
-                            onChange={(e) =>
-                              setEditDraft((p) => ({
-                                ...p,
-                                currentPrice: e.target.value,
-                              }))
-                            }
-                            className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
-                          />
-                        </div>
-                      </>
+              <section
+                key={group.id}
+                className="surface-card overflow-hidden"
+              >
+                {/* Balanz Accordion Header with vertical accent bar */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedGroups((p) => ({
+                      ...p,
+                      [group.id]: !p[group.id],
+                    }))
+                  }
+                  className={`w-full flex items-center justify-between px-4 py-3.5 bg-[#101218] border-l-[3px] ${group.accentBorderLeft} hover:bg-[#14161E] transition-colors cursor-pointer`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    {isCollapsed ? (
+                      <ChevronDown className="h-4 w-4 text-zinc-400" />
                     ) : (
-                      <>
-                        <div className="w-32">
-                          <label className="block text-[10px] text-zinc-500 mb-1">
-                            Saldo ({v.asset.currency})
-                          </label>
-                          <input
-                            type="number"
-                            step="any"
-                            value={editDraft.amount}
-                            onChange={(e) =>
-                              setEditDraft((p) => ({
-                                ...p,
-                                amount: e.target.value,
-                              }))
-                            }
-                            className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
-                          />
-                        </div>
-                        {(v.asset.assetType === 'fci' ||
-                          v.asset.assetType === 'plazo_fijo') && (
-                          <div className="w-24">
-                            <label className="block text-[10px] text-zinc-500 mb-1">
-                              TNA %
-                            </label>
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={editDraft.tna}
-                              onChange={(e) =>
-                                setEditDraft((p) => ({
-                                  ...p,
-                                  tna: e.target.value,
-                                }))
-                              }
-                              className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
-                            />
-                          </div>
-                        )}
-                      </>
+                      <ChevronUp className="h-4 w-4 text-zinc-400" />
                     )}
+                    <h3 className="text-base text-white leading-none">
+                      {group.label}{' '}
+                      <span className="mono-num text-xs text-zinc-400 not-italic font-sans">
+                        ({group.items.length})
+                      </span>
+                    </h3>
+                  </div>
 
-                    <button
-                      type="button"
-                      onClick={() => saveEdit(v)}
-                      className="flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      <span>Guardar</span>
-                    </button>
+                  <span className="mono-num text-xs text-zinc-300">
+                    {formatARS(group.valueARS)}
+                  </span>
+                </button>
+
+                {!isCollapsed && (
+                  <div>
+                    {renderCurrencySubtable('Pesos', group.pesos, 'ARS')}
+                    {renderCurrencySubtable('Dólares', group.dolares, 'USD')}
                   </div>
                 )}
-              </div>
+              </section>
             );
           })
         )}
       </div>
+
+      {/* Collapsible "Progreso histórico" (just like Balanz bottom accordion) */}
+      <section className="surface-card overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowHistoryAccordion((v) => !v)}
+          className="w-full flex items-center justify-between px-4 py-3.5 bg-[#101218] hover:bg-[#14161E] transition-colors cursor-pointer"
+        >
+          <h3 className="text-base text-zinc-200 leading-none">
+            Progreso histórico
+          </h3>
+          {showHistoryAccordion ? (
+            <ChevronUp className="h-4 w-4 text-zinc-400" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-zinc-400" />
+          )}
+        </button>
+
+        {showHistoryAccordion && (
+          <div className="p-5 space-y-4 border-t border-[#1A1C22]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-zinc-500">
+                Evolución valuada de tu portfolio en ARS
+              </p>
+              <button
+                type="button"
+                onClick={handleSnapshotPortfolio}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#24242E] bg-[#141418] px-3 py-1.5 text-xs text-zinc-200 hover:border-zinc-500 hover:text-white cursor-pointer"
+              >
+                <Camera className="h-3.5 w-3.5 text-sky-400" />
+                <span>Guardar foto de hoy</span>
+              </button>
+            </div>
+
+            <div className="h-[190px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart
+                  data={historyChartData}
+                  margin={{ top: 8, right: 8, left: -10, bottom: 0 }}
+                >
+                  <defs>
+                    <linearGradient id="portHistFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#38BDF8" stopOpacity={0.2} />
+                      <stop offset="100%" stopColor="#38BDF8" stopOpacity={0.0} />
+                    </linearGradient>
+                  </defs>
+                  <XAxis
+                    dataKey="label"
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{
+                      fill: '#71717a',
+                      fontSize: 11,
+                      fontFamily: 'var(--font-mono)',
+                    }}
+                  />
+                  <YAxis
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={formatCompactARS}
+                    tick={{
+                      fill: '#71717a',
+                      fontSize: 11,
+                      fontFamily: 'var(--font-mono)',
+                    }}
+                    width={54}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0C0C0E',
+                      border: '1px solid #26262C',
+                      borderRadius: '12px',
+                      fontSize: '12px',
+                    }}
+                    formatter={(val) => [formatARS(val), 'Portfolio']}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="totalARS"
+                    stroke="#38BDF8"
+                    strokeWidth={2}
+                    fill="url(#portHistFill)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Detailed Investment Analysis Modal (per Ticker) */}
+      {analysisValuation && (() => {
+        const a = analysisValuation.asset;
+        const an = a.analysis || {};
+        const curPrice = analysisValuation.isUnitBased
+          ? analysisValuation.effectiveUnitPrice
+          : analysisValuation.currentNative;
+        const target = Number.parseFloat(String(an.targetPrice || '').replace(',', '.'));
+        const stop = Number.parseFloat(String(an.stopPrice || '').replace(',', '.'));
+        const upsidePct =
+          Number.isFinite(target) && target > 0 && curPrice > 0
+            ? ((target - curPrice) / curPrice) * 100
+            : null;
+        const downsidePct =
+          Number.isFinite(stop) && stop > 0 && curPrice > 0
+            ? ((stop - curPrice) / curPrice) * 100
+            : null;
+        const rrRatio =
+          upsidePct !== null && downsidePct !== null && downsidePct < 0
+            ? Math.abs(upsidePct / downsidePct)
+            : null;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
+            onClick={() => setAnalysisAssetId(null)}
+          >
+            <div
+              className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-[#24242E] bg-[#0C0C0E] overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3 border-b border-[#1A1C22] px-5 py-4 bg-[#101218]">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="mono-num text-sm font-semibold text-sky-400">
+                      {a.ticker || a.name}
+                    </span>
+                    <span className="text-xs text-zinc-500">·</span>
+                    <span className="text-xs text-zinc-400">
+                      Análisis detallado
+                    </span>
+                  </div>
+                  <h3 className="text-xl text-white mt-0.5">{a.name}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAnalysisAssetId(null)}
+                  className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 overflow-y-auto p-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:pb-5 space-y-5">
+                {/* Balanz Quick Telemetry Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 rounded-xl border border-[#1C1E26] bg-[#08090C] p-3">
+                  <div>
+                    <p className="text-[10px] text-zinc-500">V. Actual</p>
+                    <p className="mono-num text-xs font-medium text-white mt-0.5">
+                      {formatMoney(analysisValuation.currentNative, a.currency)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-zinc-500">Rendimiento</p>
+                    <p
+                      className={`mono-num text-xs font-medium mt-0.5 ${
+                        analysisValuation.pnlNative >= 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {formatMoney(analysisValuation.pnlNative, a.currency)} (
+                      {analysisValuation.pnlPct.toFixed(1)}%)
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-zinc-500">DPT</p>
+                    <p className="mono-num text-xs text-zinc-200 mt-0.5">
+                      {analysisValuation.dpt} días
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-zinc-500">TNA</p>
+                    <p className="mono-num text-xs text-zinc-200 mt-0.5">
+                      {analysisValuation.tna.toFixed(1).replace('.', ',')}%
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-zinc-500">Upside a Target</p>
+                    <p
+                      className={`mono-num text-xs font-medium mt-0.5 ${
+                        upsidePct === null
+                          ? 'text-zinc-500'
+                          : upsidePct >= 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {upsidePct !== null
+                        ? `${upsidePct >= 0 ? '+' : ''}${upsidePct.toFixed(1)}%`
+                        : '—'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Horizon + Conviction + Sector */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Horizonte
+                    </label>
+                    <select
+                      value={an.horizon || 'Largo plazo'}
+                      onChange={(e) =>
+                        updateAssetAnalysis(a.id, { horizon: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-[#22222A] bg-[#060608] px-3 py-2 text-xs text-white outline-none"
+                    >
+                      <option value="Corto plazo (< 6m)">Corto plazo (&lt; 6m)</option>
+                      <option value="Mediano plazo (6m - 2a)">
+                        Mediano plazo (6m - 2a)
+                      </option>
+                      <option value="Largo plazo (+2 años)">
+                        Largo plazo (+2 años)
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Sector / Categoría
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej. Big Tech, Semiconductores, Oro"
+                      value={an.sector || ''}
+                      onChange={(e) =>
+                        updateAssetAnalysis(a.id, { sector: e.target.value })
+                      }
+                      className="w-full rounded-xl border border-[#22222A] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Convicción ({an.conviction || 3}/5)
+                    </label>
+                    <div className="flex items-center gap-1 pt-1">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          onClick={() =>
+                            updateAssetAnalysis(a.id, { conviction: star })
+                          }
+                          className="p-1 cursor-pointer"
+                          aria-label={`Convicción ${star}`}
+                        >
+                          <Star
+                            className={`h-4 w-4 ${
+                              star <= (an.conviction || 3)
+                                ? 'fill-amber-400 text-amber-400'
+                                : 'text-zinc-700'
+                            }`}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Price Target + Stop + Key Fundamentals */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Precio Objetivo ({a.currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="Target"
+                      value={an.targetPrice ?? ''}
+                      onChange={(e) =>
+                        updateAssetAnalysis(a.id, { targetPrice: e.target.value })
+                      }
+                      className="mono-num w-full rounded-xl border border-[#22222A] bg-[#060608] px-3 py-2 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Stop / Alerta ({a.currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="Stop mental"
+                      value={an.stopPrice ?? ''}
+                      onChange={(e) =>
+                        updateAssetAnalysis(a.id, { stopPrice: e.target.value })
+                      }
+                      className="mono-num w-full rounded-xl border border-[#22222A] bg-[#060608] px-3 py-2 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      PER / Valuación
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej. 28x · Ratio 144:1"
+                      value={an.valuationNote || ''}
+                      onChange={(e) =>
+                        updateAssetAnalysis(a.id, {
+                          valuationNote: e.target.value,
+                        })
+                      }
+                      className="mono-num w-full rounded-xl border border-[#22222A] bg-[#060608] px-3 py-2 text-xs text-white placeholder:text-zinc-600 outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-col justify-center rounded-xl border border-[#1C1E26] bg-[#08090C] px-3 py-2">
+                    <span className="text-[10px] text-zinc-500">
+                      Ratio Riesgo/Benef.
+                    </span>
+                    <span className="mono-num text-xs font-medium text-zinc-200 mt-0.5">
+                      {rrRatio !== null ? `1 : ${rrRatio.toFixed(1)}` : '—'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Thesis, Catalysts, Risks */}
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1.5">
+                      Tesis de inversión
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={an.thesis || ''}
+                      onChange={(e) =>
+                        updateAssetAnalysis(a.id, { thesis: e.target.value })
+                      }
+                      placeholder="¿Por qué compraste esta posición? Ventaja competitiva, ventaja estructural o tesis macro..."
+                      className="w-full resize-none rounded-xl border border-[#22222A] bg-[#060608] p-3 text-base sm:text-xs text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-zinc-500 leading-relaxed"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-emerald-300/90 mb-1.5">
+                        Catalizadores alcistas
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={an.catalysts || ''}
+                        onChange={(e) =>
+                          updateAssetAnalysis(a.id, {
+                            catalysts: e.target.value,
+                          })
+                        }
+                        placeholder="Balances, crecimiento de márgenes, expansión de múltiplos, cobertura CCL..."
+                        className="w-full resize-none rounded-xl border border-emerald-500/20 bg-[#060807] p-3 text-base sm:text-xs text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-emerald-500/40 leading-relaxed"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-rose-300/90 mb-1.5">
+                        Riesgos y señales de salida
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={an.risks || ''}
+                        onChange={(e) =>
+                          updateAssetAnalysis(a.id, { risks: e.target.value })
+                        }
+                        placeholder="Qué evento o caída fundamental invalidaría esta inversión..."
+                        className="w-full resize-none rounded-xl border border-rose-500/20 bg-[#090607] p-3 text-base sm:text-xs text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-rose-500/40 leading-relaxed"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Research Journal / Bitácora */}
+                <div className="space-y-2.5 pt-2 border-t border-[#1A1C22]">
+                  <p className="text-xs font-medium text-zinc-300">
+                    Bitácora de seguimiento ({(an.journal || []).length})
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newLogNote}
+                      onChange={(e) => setNewLogNote(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddAnalysisNote(a.id);
+                        }
+                      }}
+                      placeholder="Anotar balance, compra parcial, noticia o decisión..."
+                      className="flex-1 rounded-xl border border-[#22222A] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleAddAnalysisNote(a.id)}
+                      className="rounded-xl bg-white px-3.5 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+                    >
+                      Anotar
+                    </button>
+                  </div>
+
+                  {(an.journal || []).length > 0 && (
+                    <div className="space-y-1.5">
+                      {an.journal.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex items-start justify-between gap-2 rounded-xl border border-[#1A1C22] bg-[#08090C] px-3 py-2 text-xs"
+                        >
+                          <div>
+                            <span className="mono-num text-[10px] text-zinc-500 mr-2">
+                              {formatBalanzDate(entry.date)}
+                            </span>
+                            <span className="text-zinc-200">{entry.text}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDeleteAnalysisNote(a.id, entry.id)
+                            }
+                            className="text-zinc-600 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

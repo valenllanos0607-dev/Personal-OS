@@ -16,12 +16,18 @@ import {
   createInitialMind,
   createInitialPlanning,
   createInitialTraining,
+  createInitialWorkPulse,
 } from './data/initialData.js';
 import {
   DEFAULT_TRAINING_TAXONOMY,
   getDaySessions,
 } from './data/trainingTaxonomy.js';
-import { createId, getTodayISO, useLocalStorage } from './utils/storage.js';
+import {
+  createId,
+  getTodayISO,
+  toLocalISO,
+  useLocalStorage,
+} from './utils/storage.js';
 
 const VALID_TABS = new Set([
   'home',
@@ -59,6 +65,10 @@ export default function App() {
     createInitialFinance
   );
   const [home, setHome] = useLocalStorage('pos_home_v1', createInitialHome);
+  const [workPulse, setWorkPulse] = useLocalStorage(
+    'pos_workpulse_v1',
+    createInitialWorkPulse
+  );
   const [habits, setHabits] = useLocalStorage(
     'pos_habits_v1',
     createInitialHabits
@@ -90,17 +100,20 @@ export default function App() {
     () => MIND_CATEGORIES
   );
 
-  // Persistent Deep Work Timer
-  const [timer, setTimer] = useState({
-    durationMinutes: 45,
-    remainingSeconds: 45 * 60,
-    isRunning: false,
-    endsAt: null,
-  });
+  // Live clock tick for WorkPulse (keeps ticking smoothly across all tabs)
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!workPulse?.active) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [workPulse?.active]);
 
   const [toast, setToast] = useState(null);
   const [incomingSharedFile, setIncomingSharedFile] = useState(null);
   const [incomingSharedText, setIncomingSharedText] = useState('');
+  const [incomingSharedImage, setIncomingSharedImage] = useState(null);
 
   // Receive shared files (MacroFactor .xlsx/.csv) OR shared receipt text (Mercado Pago / Naranja X)
   useEffect(() => {
@@ -127,6 +140,24 @@ export default function App() {
             setToast(`Archivo "${filename}" recibido. Sincronizando...`);
           }
 
+          const sharedImageResp = await cache.match(
+            '/Personal-OS/__shared_image__'
+          );
+          if (sharedImageResp && !cancelled) {
+            const imgBlob = await sharedImageResp.blob();
+            const encodedName = sharedImageResp.headers.get('X-Shared-Filename');
+            const filename = encodedName
+              ? decodeURIComponent(encodedName)
+              : 'comprobante.png';
+            const sharedImg = new File([imgBlob], filename, {
+              type: imgBlob.type || 'image/png',
+            });
+            await cache.delete('/Personal-OS/__shared_image__');
+            setIncomingSharedImage(sharedImg);
+            setStoredTab('finanzas');
+            setToast('Captura de comprobante recibida. Analizando con OCR...');
+          }
+
           const sharedTextResp = await cache.match(
             '/Personal-OS/__shared_text__'
           );
@@ -145,9 +176,14 @@ export default function App() {
       }
 
       const params = new URLSearchParams(window.location.search);
-      if (params.has('shared') || params.has('shared_text')) {
+      if (
+        params.has('shared') ||
+        params.has('shared_text') ||
+        params.has('shared_image')
+      ) {
         params.delete('shared');
         params.delete('shared_text');
+        params.delete('shared_image');
         const nextUrl =
           window.location.pathname +
           (params.toString() ? `?${params.toString()}` : '') +
@@ -181,30 +217,6 @@ export default function App() {
   }, [setStoredTab]);
 
   useEffect(() => {
-    if (!timer.isRunning || !timer.endsAt) return;
-
-    const tick = () => {
-      const left = Math.max(0, Math.round((timer.endsAt - Date.now()) / 1000));
-      setTimer((prev) => {
-        if (!prev.isRunning) return prev;
-        if (left <= 0) {
-          return {
-            ...prev,
-            remainingSeconds: 0,
-            isRunning: false,
-            endsAt: null,
-          };
-        }
-        return { ...prev, remainingSeconds: left };
-      });
-    };
-
-    tick();
-    const interval = window.setInterval(tick, 500);
-    return () => window.clearInterval(interval);
-  }, [timer.isRunning, timer.endsAt]);
-
-  useEffect(() => {
     if (!toast) return;
     const id = window.setTimeout(() => setToast(null), 3500);
     return () => window.clearTimeout(id);
@@ -217,47 +229,55 @@ export default function App() {
     setStoredTab(tab);
   };
 
-  const handleSelectPreset = (minutes) => {
-    setTimer({
-      durationMinutes: minutes,
-      remainingSeconds: minutes * 60,
-      isRunning: false,
-      endsAt: null,
-    });
+  // WorkPulse state transitions (records finished interval cleanly)
+  const commitActiveInterval = (prev, now) => {
+    if (!prev?.active) return prev?.logs || [];
+    const durationSec = Math.max(
+      0,
+      Math.floor((now - prev.active.startedAt) / 1000)
+    );
+    if (durationSec < 2) return prev.logs || [];
+    const newEntry = {
+      id: createId('wp'),
+      state: prev.active.state,
+      date: toLocalISO(new Date(prev.active.startedAt)),
+      startedAt: prev.active.startedAt,
+      endedAt: now,
+      durationSec,
+    };
+    return [...(prev.logs || []), newEntry];
   };
 
-  const handleToggleTimer = () => {
-    setTimer((prev) => {
-      if (prev.isRunning) {
-        const left = prev.endsAt
-          ? Math.max(0, Math.round((prev.endsAt - Date.now()) / 1000))
-          : prev.remainingSeconds;
-        return {
-          ...prev,
-          remainingSeconds: left,
-          isRunning: false,
-          endsAt: null,
-        };
-      }
-      const nextSeconds =
-        prev.remainingSeconds === 0
-          ? prev.durationMinutes * 60
-          : prev.remainingSeconds;
+  const handleSwitchWorkState = (nextState) => {
+    const now = Date.now();
+    setNowMs(now);
+    setWorkPulse((prev) => {
+      if (prev?.active?.state === nextState) return prev;
+      const nextLogs = commitActiveInterval(prev, now);
       return {
-        ...prev,
-        remainingSeconds: nextSeconds,
-        isRunning: true,
-        endsAt: Date.now() + nextSeconds * 1000,
+        active: { state: nextState, startedAt: now },
+        logs: nextLogs,
       };
     });
   };
 
-  const handleResetTimer = () => {
-    setTimer((prev) => ({
+  const handleStopWorkPulse = () => {
+    const now = Date.now();
+    setNowMs(now);
+    setWorkPulse((prev) => {
+      if (!prev?.active) return prev;
+      const nextLogs = commitActiveInterval(prev, now);
+      return {
+        active: null,
+        logs: nextLogs,
+      };
+    });
+  };
+
+  const handleDeleteWorkLog = (logId) => {
+    setWorkPulse((prev) => ({
       ...prev,
-      remainingSeconds: prev.durationMinutes * 60,
-      isRunning: false,
-      endsAt: null,
+      logs: (prev?.logs || []).filter((l) => l.id !== logId),
     }));
   };
 
@@ -280,11 +300,12 @@ export default function App() {
   // Full backup & reset handlers for Settings
   const handleExportFullBackup = () => ({
     app: 'Personal OS',
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     data: {
       finance,
       home,
+      workPulse,
       habits,
       planning,
       trainingLogs,
@@ -300,6 +321,7 @@ export default function App() {
     if (!d || typeof d !== 'object') return false;
     if (d.finance) setFinance(d.finance);
     if (d.home) setHome(d.home);
+    if (d.workPulse) setWorkPulse(d.workPulse);
     if (Array.isArray(d.habits)) setHabits(d.habits);
     if (Array.isArray(d.planning)) setPlanning(d.planning);
     if (d.trainingLogs) setTrainingLogs(d.trainingLogs);
@@ -314,6 +336,7 @@ export default function App() {
   const handleResetAllData = () => {
     setFinance(createInitialFinance());
     setHome(createInitialHome());
+    setWorkPulse(createInitialWorkPulse());
     setHabits(createInitialHabits());
     setPlanning(createInitialPlanning());
     setTrainingLogs(createInitialTraining());
@@ -456,13 +479,17 @@ export default function App() {
     }
   };
 
+  const activePulseElapsed = workPulse?.active
+    ? Math.max(0, Math.floor((nowMs - workPulse.active.startedAt) / 1000))
+    : 0;
+
   return (
     <div className="min-h-dvh bg-[#000000] text-zinc-100">
       <Navigation
         activeTab={activeTab}
         onSelectTab={handleNavigate}
-        timerRunning={timer.isRunning}
-        timerRemaining={timer.remainingSeconds}
+        activePulseState={workPulse?.active?.state || null}
+        activePulseElapsed={activePulseElapsed}
       />
 
       {/* Main Content Area */}
@@ -472,10 +499,11 @@ export default function App() {
             <HomeModule
               home={home}
               setHome={setHome}
-              timer={timer}
-              onSelectPreset={handleSelectPreset}
-              onToggleTimer={handleToggleTimer}
-              onResetTimer={handleResetTimer}
+              workPulse={workPulse}
+              nowMs={nowMs}
+              onSwitchWorkState={handleSwitchWorkState}
+              onStopWorkPulse={handleStopWorkPulse}
+              onDeleteWorkLog={handleDeleteWorkLog}
               habits={habits}
               onToggleHabitToday={handleToggleHabitToday}
               trainingLogs={trainingLogs}
@@ -493,6 +521,8 @@ export default function App() {
               categories={financeCategories}
               incomingSharedText={incomingSharedText}
               onConsumeSharedText={() => setIncomingSharedText('')}
+              incomingSharedImage={incomingSharedImage}
+              onConsumeSharedImage={() => setIncomingSharedImage(null)}
             />
           )}
 

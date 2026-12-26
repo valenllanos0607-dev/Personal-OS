@@ -308,74 +308,199 @@ export function createInitialFinance() {
     ],
     assets: [
       {
-        id: 'asset_1',
+        id: 'asset_amzn',
+        ticker: 'AMZN',
+        name: 'CEDEAR AMAZON.COM, INC',
+        assetType: 'cedear',
+        quantity: 4,
+        avgPrice: 3132,
+        currentPrice: 3332.5,
+        purchaseDate: offsetDaysISO(-38),
+        dpt: 38,
+        dailyVariationPct: 0,
+        currency: 'ARS',
+        analysis: {
+          horizon: 'Largo plazo (+2 años)',
+          sector: 'Big Tech / Cloud (AWS)',
+          conviction: 5,
+          targetPrice: '4100',
+          stopPrice: '2800',
+          valuationNote: 'AWS + Ads acelerando márgenes',
+          thesis:
+            'Crecimiento compuesto en AWS + publicidad de alto margen y eficiencia logística en retail. Cobertura natural en CCL.',
+          catalysts:
+            'Expansión de margen operativo en AWS e integración de IA en infraestructura cloud.',
+          risks:
+            'Desaceleración de consumo en EE.UU. o compresión de múltiplos en tecnológicas.',
+          journal: [
+            {
+              id: 'an_1',
+              date: offsetDaysISO(-10),
+              text: 'Posición en Balanz manteniéndose firme por encima del precio promedio.',
+            },
+          ],
+        },
+      },
+      {
+        id: 'asset_gld',
+        ticker: 'GLD',
+        name: 'CEDEAR ETF SPDR GOLD TRUST',
+        assetType: 'cedear',
+        quantity: 1,
+        avgPrice: 12290,
+        currentPrice: 11700,
+        purchaseDate: offsetDaysISO(-87),
+        dpt: 87,
+        dailyVariationPct: 0,
+        currency: 'ARS',
+        analysis: {
+          horizon: 'Largo plazo (+2 años)',
+          sector: 'Commodities / Cobertura',
+          conviction: 4,
+          targetPrice: '13800',
+          stopPrice: '10500',
+          thesis: 'Cobertura defensiva contra volatilidad macro y tasas reales.',
+        },
+      },
+      {
+        id: 'asset_googl',
+        ticker: 'GOOGL',
+        name: 'CEDEAR GOOGLE INC.',
+        assetType: 'cedear',
+        quantity: 6,
+        avgPrice: 8765.17,
+        currentPrice: 8900,
+        purchaseDate: offsetDaysISO(-45),
+        dpt: 45,
+        dailyVariationPct: 0,
+        currency: 'ARS',
+        analysis: {},
+      },
+      {
+        id: 'asset_nvda',
+        ticker: 'NVDA',
+        name: 'CEDEAR NVIDIA CORPORATION',
+        assetType: 'cedear',
+        quantity: 3,
+        avgPrice: 10934.33,
+        currentPrice: 10370,
+        purchaseDate: offsetDaysISO(-29),
+        dpt: 29,
+        dailyVariationPct: 0,
+        currency: 'ARS',
+        analysis: {
+          horizon: 'Mediano plazo (6m - 2a)',
+          sector: 'Semiconductores / IA',
+          conviction: 4,
+          targetPrice: '13200',
+          stopPrice: '9200',
+          thesis:
+            'Líder indiscutido en cómputo para centros de datos IA. Aprovechar retrocesos para promediar a la baja.',
+        },
+      },
+      {
+        id: 'asset_btc',
+        ticker: 'BTC',
         name: 'Bitcoin',
         assetType: 'cripto',
-        ticker: 'BTC',
         coinGeckoId: 'bitcoin',
-        quantity: 0.025,
-        avgPrice: 78000,
+        quantity: 0.015,
+        avgPrice: 81000,
         currentPrice: 92500,
+        purchaseDate: offsetDaysISO(-60),
         currency: 'USD',
+        analysis: {},
       },
       {
-        id: 'asset_2',
+        id: 'asset_usdt',
+        ticker: 'USDT',
         name: 'USDT (Cripto dólar)',
         assetType: 'cripto',
-        ticker: 'USDT',
         coinGeckoId: 'tether',
-        quantity: 850,
+        quantity: 500,
         avgPrice: 1,
         currentPrice: 1,
+        purchaseDate: offsetDaysISO(-30),
         currency: 'USD',
+        analysis: {},
       },
       {
-        id: 'asset_3',
-        name: 'CEDEAR S&P 500 (SPY)',
-        assetType: 'cedear',
-        ticker: 'SPY',
-        quantity: 45,
-        avgPrice: 32500,
-        currentPrice: 37800,
-        currency: 'ARS',
-      },
-      {
-        id: 'asset_4',
-        name: 'Mercado Pago / Naranja X',
-        assetType: 'fci',
+        id: 'asset_fci',
         ticker: 'MP',
-        amount: 420000,
+        name: 'Mercado Pago / Balanz Ahorro',
+        assetType: 'fci',
+        amount: 380000,
         tna: 34.5,
+        purchaseDate: offsetDaysISO(-20),
         currency: 'ARS',
+        analysis: {},
       },
       {
-        id: 'asset_5',
-        name: 'Plazo Fijo Banco',
-        assetType: 'plazo_fijo',
-        ticker: 'PF',
-        amount: 500000,
-        tna: 32,
-        currency: 'ARS',
-      },
-      {
-        id: 'asset_6',
+        id: 'asset_usd',
+        ticker: 'USD',
         name: 'Caja de ahorro USD',
         assetType: 'efectivo',
-        ticker: 'USD',
-        amount: 1200,
+        amount: 800,
+        purchaseDate: offsetDaysISO(-40),
         currency: 'USD',
+        analysis: {},
       },
+    ],
+    portfolioHistory: [
+      { date: offsetDaysISO(-28), totalARS: 3280000, totalUSD: 2688 },
+      { date: offsetDaysISO(-21), totalARS: 3410000, totalUSD: 2795 },
+      { date: offsetDaysISO(-14), totalARS: 3520000, totalUSD: 2885 },
+      { date: offsetDaysISO(-7), totalARS: 3640000, totalUSD: 2983 },
+      { date: offsetDaysISO(-1), totalARS: 3765000, totalUSD: 3086 },
     ],
   };
 }
 
 export function createInitialHome() {
   return {
+    title: 'Centro de control',
+    subtitle: '',
+    blockOrder: ['workpulse', 'priorities', 'summary'],
+    hiddenBlocks: [],
     prioritiesDate: getTodayISO(),
     priorities: [
       { id: 'p_1', text: 'Cerrar entregas importantes de la semana', done: false },
       { id: 'p_2', text: 'Entrenar 60 min y cumplir objetivo de proteína', done: true },
-      { id: 'p_3', text: 'Revisar resumen de tarjeta antes del cierre', done: false },
+      { id: 'p_3', text: 'Revisar posiciones y análisis en Balanz', done: false },
+    ],
+  };
+}
+
+export function createInitialWorkPulse() {
+  const mkLog = (daysAgo, startHour, durationMin, state, idx) => {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    d.setHours(startHour, 0, 0, 0);
+    const startedAt = d.getTime();
+    const durationSec = durationMin * 60;
+    return {
+      id: `wp_init_${daysAgo}_${idx}`,
+      state,
+      date: offsetDaysISO(-daysAgo),
+      startedAt,
+      endedAt: startedAt + durationSec * 1000,
+      durationSec,
+    };
+  };
+
+  return {
+    active: null,
+    logs: [
+      mkLog(3, 9, 95, 'trabajo', 1),
+      mkLog(3, 11, 20, 'descanso', 2),
+      mkLog(3, 15, 35, 'distraccion', 3),
+      mkLog(2, 10, 110, 'trabajo', 1),
+      mkLog(2, 12, 25, 'descanso', 2),
+      mkLog(2, 16, 20, 'distraccion', 3),
+      mkLog(1, 9, 120, 'trabajo', 1),
+      mkLog(1, 11, 15, 'distraccion', 2),
+      mkLog(1, 14, 30, 'descanso', 3),
+      mkLog(1, 15, 75, 'trabajo', 4),
     ],
   };
 }

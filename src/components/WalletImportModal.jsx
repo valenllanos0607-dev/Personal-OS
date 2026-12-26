@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   ClipboardPaste,
   FileSpreadsheet,
+  Image as ImageIcon,
+  Loader2,
   Sparkles,
   Trash2,
   Upload,
@@ -12,10 +15,12 @@ import {
   WALLET_OPTIONS,
   buildSampleWalletStatementXLSX,
   deduplicateTransactions,
+  parseReceiptOCRText,
   parseWalletReceiptText,
   parseWalletStatementFile,
   parseWalletStatementWorkbook,
 } from '../utils/walletParser.js';
+import { extractTextFromReceiptImage } from '../utils/receiptOcr.js';
 import { formatARS } from '../utils/storage.js';
 
 export default function WalletImportModal({
@@ -26,36 +31,29 @@ export default function WalletImportModal({
   onConfirmTransactions,
   initialSharedText = '',
   onConsumeSharedText,
+  initialSharedImage = null,
+  onConsumeSharedImage,
 }) {
   const [mode, setMode] = useState('paste'); // 'paste' | 'file'
   const [pasteText, setPasteText] = useState('');
   const [candidates, setCandidates] = useState([]);
   const [statusMessage, setStatusMessage] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  // Screenshot OCR state
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState(0);
+  const [ocrStatusLabel, setOcrStatusLabel] = useState('');
+  const [previewUrl, setPreviewUrl] = useState(null);
+
   const fileInputRef = useRef(null);
+  const imageInputRef = useRef(null);
 
   useEffect(() => {
-    if (open && initialSharedText) {
-      setMode('paste');
-      setPasteText(initialSharedText);
-      const parsed = parseWalletReceiptText(initialSharedText, categories);
-      setCandidates(parsed);
-      setStatusMessage(
-        parsed.length > 0
-          ? {
-              type: 'success',
-              text: `Comprobante recibido al compartir (${parsed.length} movimiento detectado). Revisá y confirmá.`,
-            }
-          : {
-              type: 'error',
-              text: 'No se pudo extraer un monto del texto compartido. Podés editarlo abajo.',
-            }
-      );
-      onConsumeSharedText?.();
-    }
-  }, [open, initialSharedText]);
-
-  if (!open) return null;
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
   const handleAnalyzePaste = (text = pasteText) => {
     const parsed = parseWalletReceiptText(text, categories);
@@ -79,6 +77,117 @@ export default function WalletImportModal({
           ? `${fresh.length} movimiento(s) detectados · ${skippedDuplicates} posible(s) duplicado(s) omitido(s).`
           : `${parsed.length} movimiento(s) detectados. Editá si hace falta y confirmá en 1 toque.`,
     });
+  };
+
+  const handleProcessScreenshot = async (imageFile, fromShare = false) => {
+    if (!imageFile) return;
+    setMode('paste');
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    const nextPreview = URL.createObjectURL(imageFile);
+    setPreviewUrl(nextPreview);
+
+    setOcrLoading(true);
+    setOcrProgress(5);
+    setOcrStatusLabel('Preparando captura...');
+    setStatusMessage(null);
+
+    try {
+      const extractedText = await extractTextFromReceiptImage(
+        imageFile,
+        (pct, label) => {
+          setOcrProgress(pct);
+          setOcrStatusLabel(label);
+        }
+      );
+
+      setPasteText(extractedText);
+
+      if (!extractedText) {
+        setCandidates([]);
+        setStatusMessage({
+          type: 'error',
+          text: 'No se pudo leer texto claro en la captura. Probá recortar cerca del monto o pegar el texto manualmente.',
+        });
+        return;
+      }
+
+      const parsed = parseReceiptOCRText(extractedText, categories);
+      if (parsed.length === 0) {
+        setCandidates([]);
+        setStatusMessage({
+          type: 'error',
+          text: 'Leí la captura pero no detecté un monto claro. Podés corregir el texto arriba y tocar "Detectar gasto".',
+        });
+        return;
+      }
+
+      const { fresh, skippedDuplicates } = deduplicateTransactions(
+        existingTransactions,
+        parsed
+      );
+      setCandidates(fresh.length > 0 ? fresh : parsed);
+      setStatusMessage({
+        type: 'success',
+        text: `${fromShare ? 'Captura recibida al compartir: ' : 'Captura procesada: '}${
+          parsed.length
+        } movimiento(s) detectados${
+          skippedDuplicates > 0 ? ` (${skippedDuplicates} posible duplicado)` : ''
+        }. Revisá los campos y confirmá en 1 toque.`,
+      });
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: 'Hubo un problema leyendo la captura. Verificá tu conexión la primera vez que se descarga el diccionario OCR.',
+      });
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && initialSharedText) {
+      setMode('paste');
+      setPasteText(initialSharedText);
+      const parsed = parseWalletReceiptText(initialSharedText, categories);
+      setCandidates(parsed);
+      setStatusMessage(
+        parsed.length > 0
+          ? {
+              type: 'success',
+              text: `Comprobante recibido al compartir (${parsed.length} movimiento detectado). Revisá y confirmá.`,
+            }
+          : {
+              type: 'error',
+              text: 'No se pudo extraer un monto del texto compartido. Podés editarlo abajo.',
+            }
+      );
+      onConsumeSharedText?.();
+    }
+  }, [open, initialSharedText]);
+
+  useEffect(() => {
+    if (open && initialSharedImage) {
+      handleProcessScreenshot(initialSharedImage, true);
+      onConsumeSharedImage?.();
+    }
+  }, [open, initialSharedImage]);
+
+  if (!open) return null;
+
+  // Allow pasting a screenshot directly with Ctrl+V inside the modal
+  const handleModalPaste = (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const blob = item.getAsFile();
+        if (blob) {
+          e.preventDefault();
+          handleProcessScreenshot(blob, false);
+          return;
+        }
+      }
+    }
   };
 
   const handleProcessStatement = (result, sourceName) => {
@@ -107,6 +216,13 @@ export default function WalletImportModal({
 
   const handleFileSelected = async (file) => {
     if (!file) return;
+    if (
+      file.type?.startsWith('image/') ||
+      /\.(png|jpe?g|webp)$/i.test(file.name || '')
+    ) {
+      handleProcessScreenshot(file, false);
+      return;
+    }
     const res = await parseWalletStatementFile(file, categories);
     handleProcessStatement(res, file.name);
   };
@@ -137,6 +253,10 @@ export default function WalletImportModal({
     setCandidates([]);
     setPasteText('');
     setStatusMessage(null);
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+    }
     onClose();
   };
 
@@ -144,6 +264,7 @@ export default function WalletImportModal({
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
       onClick={onClose}
+      onPaste={handleModalPaste}
     >
       <div
         className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl border border-[#24242C] bg-[#0C0C0E] overflow-hidden"
@@ -152,11 +273,10 @@ export default function WalletImportModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#1A1A20] px-5 py-4">
           <div>
-            <h3 className="text-base font-medium text-white">
-              Importar / Billeteras
-            </h3>
+            <h3 className="text-lg text-white">Importar / Billeteras</h3>
             <p className="text-xs text-zinc-500 mt-0.5">
-              Mercado Pago, Naranja X, bancos y comprobantes sin backend
+              Capturas de pantalla, Smart Paste o extractos de Mercado Pago /
+              Naranja X
             </p>
           </div>
           <button
@@ -169,21 +289,21 @@ export default function WalletImportModal({
         </div>
 
         {/* Mode Switcher */}
-        <div className="border-b border-[#1A1A20] px-5 pt-3 flex items-center gap-6">
+        <div className="border-b border-[#1A1A20] px-5 pt-3 flex items-center gap-6 overflow-x-auto">
           <button
             type="button"
             onClick={() => {
               setMode('paste');
               setStatusMessage(null);
             }}
-            className={`relative flex items-center gap-2 pb-3 text-sm transition-colors cursor-pointer ${
+            className={`relative shrink-0 flex items-center gap-2 pb-3 text-sm transition-colors cursor-pointer ${
               mode === 'paste'
                 ? 'text-white font-medium'
                 : 'text-zinc-500 hover:text-zinc-300'
             }`}
           >
             <ClipboardPaste className="h-4 w-4" />
-            <span>Smart Paste / Comprobante</span>
+            <span>Smart Paste / Captura</span>
             {mode === 'paste' && (
               <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-white" />
             )}
@@ -195,7 +315,7 @@ export default function WalletImportModal({
               setMode('file');
               setStatusMessage(null);
             }}
-            className={`relative flex items-center gap-2 pb-3 text-sm transition-colors cursor-pointer ${
+            className={`relative shrink-0 flex items-center gap-2 pb-3 text-sm transition-colors cursor-pointer ${
               mode === 'file'
                 ? 'text-white font-medium'
                 : 'text-zinc-500 hover:text-zinc-300'
@@ -212,49 +332,136 @@ export default function WalletImportModal({
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {mode === 'paste' ? (
-            <div className="space-y-3">
-              <textarea
-                rows={3}
-                value={pasteText}
-                onChange={(e) => setPasteText(e.target.value)}
-                placeholder='Pegá una notificación o comprobante (ej. "Pagaste $14.500 en Carrefour con Mercado Pago" o varias líneas)...'
-                className="w-full resize-none rounded-xl border border-[#222228] bg-[#060608] p-3.5 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-400"
+            <div className="space-y-3.5">
+              {/* Screenshot Upload / Dropzone / Clipboard Paste */}
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/*"
+                onChange={(e) => {
+                  const img = e.target.files?.[0];
+                  if (img) handleProcessScreenshot(img, false);
+                  e.target.value = '';
+                }}
+                className="hidden"
               />
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-zinc-500">Probar:</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const ex = 'Pagaste $14.500 en Carrefour con Mercado Pago';
-                      setPasteText(ex);
-                      handleAnalyzePaste(ex);
-                    }}
-                    className="rounded-lg border border-[#22222A] bg-[#121216] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 cursor-pointer"
-                  >
-                    Ej. Mercado Pago
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const ex = 'Transferiste $8.000 a Verdulería desde Naranja X';
-                      setPasteText(ex);
-                      handleAnalyzePaste(ex);
-                    }}
-                    className="rounded-lg border border-[#22222A] bg-[#121216] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 cursor-pointer"
-                  >
-                    Ej. Naranja X
-                  </button>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => !ocrLoading && imageInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && !ocrLoading) {
+                    e.preventDefault();
+                    imageInputRef.current?.click();
+                  }
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) handleFileSelected(f);
+                }}
+                className={`flex items-center gap-3.5 rounded-2xl border border-dashed px-4 py-3.5 transition-all cursor-pointer ${
+                  isDragging
+                    ? 'border-white bg-white/5'
+                    : 'border-[#2A2A36] bg-[#08080B] hover:border-zinc-500'
+                }`}
+              >
+                {previewUrl ? (
+                  <img
+                    src={previewUrl}
+                    alt="Captura de comprobante"
+                    className="h-12 w-12 shrink-0 rounded-xl object-cover border border-[#262630]"
+                  />
+                ) : (
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#24242E] bg-[#121216] text-sky-400">
+                    <Camera className="h-5 w-5" />
+                  </div>
+                )}
+
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs sm:text-sm font-medium text-zinc-100">
+                    {ocrLoading
+                      ? ocrStatusLabel || 'Leyendo captura...'
+                      : 'Subí o pegá (Ctrl+V) una captura de comprobante'}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                    OCR en español en tu navegador · soporta modo oscuro de MP,
+                    Naranja X y bancos
+                  </p>
+                  {ocrLoading && (
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#1B1B22]">
+                      <div
+                        className="h-full rounded-full bg-sky-400 transition-all duration-300"
+                        style={{ width: `${ocrProgress}%` }}
+                      />
+                    </div>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleAnalyzePaste()}
-                  className="rounded-xl bg-white px-4 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
-                >
-                  Detectar gasto
-                </button>
+                {ocrLoading ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-400" />
+                ) : (
+                  <span className="shrink-0 inline-flex items-center gap-1 rounded-xl border border-[#262630] bg-[#141418] px-2.5 py-1.5 text-xs text-zinc-200">
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    <span>Elegir</span>
+                  </span>
+                )}
+              </div>
+
+              {/* Text Paste Area */}
+              <div className="space-y-2.5">
+                <textarea
+                  rows={3}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder='O pegá el texto de un comprobante (ej. "Pagaste $14.500 en Carrefour con Mercado Pago")...'
+                  className="w-full resize-none rounded-xl border border-[#222228] bg-[#060608] p-3.5 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-400"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-zinc-500">Probar texto:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ex = 'Pagaste $14.500 en Carrefour con Mercado Pago';
+                        setPasteText(ex);
+                        handleAnalyzePaste(ex);
+                      }}
+                      className="rounded-lg border border-[#22222A] bg-[#121216] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 cursor-pointer"
+                    >
+                      Ej. Mercado Pago
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ex =
+                          'Transferiste $8.000 a Verdulería desde Naranja X';
+                        setPasteText(ex);
+                        handleAnalyzePaste(ex);
+                      }}
+                      className="rounded-lg border border-[#22222A] bg-[#121216] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 cursor-pointer"
+                    >
+                      Ej. Naranja X
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={ocrLoading}
+                    onClick={() => handleAnalyzePaste()}
+                    className="rounded-xl bg-white px-4 py-2 text-xs font-medium text-black hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                  >
+                    Detectar gasto
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
@@ -300,7 +507,8 @@ export default function WalletImportModal({
               >
                 <Upload className="h-5 w-5 text-zinc-300" />
                 <p className="text-sm font-medium text-zinc-100">
-                  Subí un extracto de Mercado Pago, Naranja X o Banco (.csv / .xlsx)
+                  Subí un extracto de Mercado Pago, Naranja X o Banco (.csv /
+                  .xlsx)
                 </p>
                 <p className="text-xs text-zinc-500">
                   Auto-detecta fecha, concepto y monto, sugiere categoría y omite

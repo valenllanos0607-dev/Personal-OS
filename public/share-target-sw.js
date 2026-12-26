@@ -1,5 +1,6 @@
 const SHARE_CACHE_NAME = 'personal-os-share-target-v1';
 const SHARED_FILE_KEY = '/Personal-OS/__shared_file__';
+const SHARED_IMAGE_KEY = '/Personal-OS/__shared_image__';
 const SHARED_TEXT_KEY = '/Personal-OS/__shared_text__';
 
 self.addEventListener('fetch', (event) => {
@@ -22,6 +23,25 @@ self.addEventListener('fetch', (event) => {
           if (candidates.length > 0) {
             const file = candidates[0];
             const buffer = await file.arrayBuffer();
+            const isImage =
+              (file.type && file.type.startsWith('image/')) ||
+              /\.(png|jpe?g|webp)$/i.test(file.name || '');
+
+            if (isImage) {
+              await cache.put(
+                SHARED_IMAGE_KEY,
+                new Response(buffer, {
+                  headers: {
+                    'Content-Type': file.type || 'image/png',
+                    'X-Shared-Filename': encodeURIComponent(
+                      file.name || 'comprobante.png'
+                    ),
+                  },
+                })
+              );
+              return Response.redirect('/Personal-OS/?shared_image=1', 303);
+            }
+
             await cache.put(
               SHARED_FILE_KEY,
               new Response(buffer, {
@@ -36,7 +56,7 @@ self.addEventListener('fetch', (event) => {
             return Response.redirect('/Personal-OS/?shared=1', 303);
           }
 
-          // Fallback: shared receipt text (e.g., Mercado Pago / Naranja X notification/receipt)
+          // Fallback: shared receipt text (Mercado Pago / Naranja X)
           const title = String(formData.get('title') || '').trim();
           const text = String(formData.get('text') || '').trim();
           const sharedUrl = String(formData.get('url') || '').trim();

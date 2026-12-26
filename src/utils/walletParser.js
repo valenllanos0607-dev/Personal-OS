@@ -157,6 +157,34 @@ function parseLocalizedNumber(raw) {
   return Number.parseFloat(s);
 }
 
+const SPANISH_MONTHS = {
+  enero: 1,
+  ene: 1,
+  febrero: 2,
+  feb: 2,
+  marzo: 3,
+  mar: 3,
+  abril: 4,
+  abr: 4,
+  mayo: 5,
+  may: 5,
+  junio: 6,
+  jun: 6,
+  julio: 7,
+  jul: 7,
+  agosto: 8,
+  ago: 8,
+  septiembre: 9,
+  setiembre: 9,
+  sep: 9,
+  octubre: 10,
+  oct: 10,
+  noviembre: 11,
+  nov: 11,
+  diciembre: 12,
+  dic: 12,
+};
+
 function detectDateFromReceipt(rawLine) {
   const n = norm(rawLine);
   if (/\bayer\b/.test(n)) return offsetDaysISO(-1);
@@ -173,6 +201,18 @@ function detectDateFromReceipt(rawLine) {
     let year = Number(dmy[3]);
     if (year < 100) year += 2000;
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  // Spanish written date: "25 de diciembre de 2026" or "25 dic 2026"
+  const esMatch = n.match(
+    /\b(\d{1,2})\s*(?:de\s+)?(enero|ene|febrero|feb|marzo|mar|abril|abr|mayo|may|junio|jun|julio|jul|agosto|ago|septiembre|setiembre|sep|octubre|oct|noviembre|nov|diciembre|dic)(?:\s*(?:de\s+)?(\d{4}))?\b/
+  );
+  if (esMatch) {
+    const day = Number(esMatch[1]);
+    const month = SPANISH_MONTHS[esMatch[2]];
+    const year = esMatch[3] ? Number(esMatch[3]) : new Date().getFullYear();
+    if (month && day >= 1 && day <= 31) {
       return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     }
   }
@@ -254,6 +294,161 @@ export function parseWalletReceiptText(rawText, availableCategories = {}) {
   }
 
   return parsed;
+}
+
+const OCR_BOILERPLATE_RE =
+  /^(listo|pagaste|transferiste|transferencia|comprobante|operacion|numero|codigo|cvu|cbu|cuit|cuil|alias|banco|mercado\s*pago|naranja\s*x|uala|brubank|modo|dinero\s+en\s+cuenta|con\s+dinero|debito|credito|compartir|descargar|volver|inicio|detalle|total|monto|importe|fecha|hora|enviada|aprobado|aprobada|exitosa|exitoso|pago\s+aprobado|pago\s+realizado|de\s*:|desde\s*:)/i;
+
+/**
+ * Specialized parser for multi-line OCR text extracted from Argentine receipt screenshots
+ * (Mercado Pago, Naranja X, Ualá, Brubank, Modo, banks).
+ */
+export function parseReceiptOCRText(rawOcrText, availableCategories = {}) {
+  const fullText = String(rawOcrText || '').trim();
+  if (!fullText) return [];
+
+  const lines = fullText
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[|•·]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((l) => l.length >= 2);
+
+  // 1. Find explicit currency-prefixed amounts across the screenshot
+  const explicitAmounts = [];
+  const currencyRegex =
+    /(?:\$|ARS|US\$|U\$S|USD)\s*-?\s*(\d{1,3}(?:[.\s]\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/gi;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    // Skip CVU/CUIT/ID lines
+    if (/\b(cvu|cbu|cuit|cuil|operacion|codigo|coelsa|id)\b/i.test(norm(line))) {
+      continue;
+    }
+    let m;
+    currencyRegex.lastIndex = 0;
+    while ((m = currencyRegex.exec(line)) !== null) {
+      const cleanedNum = m[1].replace(/\s+/g, '');
+      const val = parseLocalizedNumber(cleanedNum);
+      if (Number.isFinite(val) && val >= 50 && val < 50_000_000) {
+        const isUSD = /(US\$|U\$S|USD)/i.test(m[0]);
+        explicitAmounts.push({
+          amount: Math.abs(val),
+          currency: isUSD ? 'USD' : 'ARS',
+          lineIdx: idx,
+        });
+      }
+    }
+  }
+
+  // If multiple independent lines look like a list of transactions (e.g. a movement history screenshot)
+  const uniqueLineIndices = new Set(explicitAmounts.map((a) => a.lineIdx));
+  const looksLikeMovementList =
+    uniqueLineIndices.size >= 2 &&
+    !/\b(comprobante|cvu|cbu|cuit|coelsa|codigo\s+de\s+identificacion|transferencia\s+enviada|pagaste)\b/i.test(
+      norm(fullText)
+    );
+
+  if (looksLikeMovementList) {
+    const listItems = parseWalletReceiptText(fullText, availableCategories);
+    if (listItems.length > 0) return listItems;
+  }
+
+  // Single receipt screenshot flow
+  let primary = explicitAmounts[0] || null;
+  if (!primary) {
+    // Fallback to standard parser on entire text
+    const fallback = parseWalletReceiptText(fullText, availableCategories);
+    if (fallback.length > 0) return fallback;
+    return [];
+  }
+
+  // 2. Detect wallet & date from full screenshot text
+  const wallet = detectWalletFromText(fullText);
+  const date = detectDateFromReceipt(fullText);
+
+  // 3. Extract merchant / recipient cleanly
+  let merchant = '';
+
+  // Priority A: Explicit label "Para:", "Comercio:", "Destinatario:", "En:"
+  for (let i = 0; i < lines.length; i++) {
+    const labelMatch = lines[i].match(
+      /^(?:para|destinatario|comercio|local|beneficiario|a\s+nombre\s+de)\s*:?\s*(.*)$/i
+    );
+    if (labelMatch) {
+      const inlineVal = (labelMatch[1] || '').trim();
+      if (inlineVal.length >= 2 && !OCR_BOILERPLATE_RE.test(norm(inlineVal))) {
+        merchant = inlineVal;
+        break;
+      }
+      const nextLine = lines[i + 1]?.trim() || '';
+      if (
+        nextLine.length >= 2 &&
+        !/^\$?\s*\d/.test(nextLine) &&
+        !OCR_BOILERPLATE_RE.test(norm(nextLine))
+      ) {
+        merchant = nextLine;
+        break;
+      }
+    }
+  }
+
+  // Priority B: Inline "en <Comercio>" or "a <Persona>"
+  if (!merchant) {
+    const inlineTarget = fullText.match(
+      /\b(?:pagaste|compraste|gastaste|transferiste)[^.\n]{0,30}\b(?:en|a)\s+([A-Za-zÁÉÍÓÚáéíóúÑñ0-9&'.\- ]{2,40})/i
+    );
+    if (inlineTarget?.[1]) {
+      const candidate = inlineTarget[1].trim();
+      if (!OCR_BOILERPLATE_RE.test(norm(candidate))) {
+        merchant = candidate;
+      }
+    }
+  }
+
+  // Priority C: Clean non-boilerplate text line immediately after (or before) the amount line
+  if (!merchant) {
+    const probeOffsets = [1, 2, -1, 3];
+    for (const off of probeOffsets) {
+      const candidate = lines[primary.lineIdx + off];
+      if (!candidate) continue;
+      const cNorm = norm(candidate);
+      if (
+        candidate.length >= 3 &&
+        candidate.length <= 48 &&
+        !/^\$?\s*[\d.,]+$/.test(candidate) &&
+        !/\b\d{1,2}\s*(?:de\s+)?(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b/i.test(
+          cNorm
+        ) &&
+        !/\d{2}:\d{2}/.test(candidate) &&
+        !OCR_BOILERPLATE_RE.test(cNorm)
+      ) {
+        merchant = candidate;
+        break;
+      }
+    }
+  }
+
+  if (!merchant) {
+    merchant = `Comprobante ${getWalletMeta(wallet).label}`;
+  }
+  merchant = merchant.charAt(0).toUpperCase() + merchant.slice(1);
+
+  const category = suggestCategoryFromText(
+    `${merchant} ${fullText}`,
+    availableCategories
+  );
+
+  return [
+    {
+      id: createId('wtx'),
+      description: merchant,
+      amount: primary.amount,
+      currency: primary.currency,
+      category,
+      wallet,
+      date,
+      raw: fullText,
+    },
+  ];
 }
 
 function normalizeSpreadsheetDate(raw) {

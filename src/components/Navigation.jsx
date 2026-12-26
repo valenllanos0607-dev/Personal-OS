@@ -16,19 +16,41 @@ export const NAV_ITEMS = [
   { id: 'mente', label: 'Mente', icon: Brain },
 ];
 
-function formatTimerShort(seconds) {
-  const m = Math.floor(seconds / 60);
+function formatElapsedShort(seconds) {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
   const s = seconds % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
+
+const PULSE_BADGE_STYLES = {
+  trabajo: {
+    label: 'Trabajando',
+    cls: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
+  },
+  distraccion: {
+    label: 'Distracción',
+    cls: 'border-amber-500/25 bg-amber-500/10 text-amber-300',
+  },
+  descanso: {
+    label: 'Descanso',
+    cls: 'border-indigo-500/25 bg-indigo-500/10 text-indigo-300',
+  },
+};
 
 export default function Navigation({
   activeTab,
   onSelectTab,
-  timerRunning,
-  timerRemaining,
+  activePulseState = null,
+  activePulseElapsed = 0,
 }) {
   const isSettingsActive = activeTab === 'ajustes';
+  const pulseBadge = activePulseState
+    ? PULSE_BADGE_STYLES[activePulseState] || PULSE_BADGE_STYLES.trabajo
+    : null;
 
   return (
     <>
@@ -41,7 +63,7 @@ export default function Navigation({
               P
             </div>
             <div>
-              <p className="text-sm font-medium text-zinc-100 leading-none">
+              <p className="font-title text-lg text-zinc-100 leading-none">
                 Personal OS
               </p>
               <p className="text-[11px] text-zinc-500 mt-1 leading-none">
@@ -79,20 +101,20 @@ export default function Navigation({
           </nav>
         </div>
 
-        {/* Bottom sidebar: Live Deep Work + Ajustes */}
+        {/* Bottom sidebar: Live WorkPulse + Ajustes */}
         <div className="space-y-2 px-0.5">
-          {timerRunning && (
+          {pulseBadge && (
             <button
               type="button"
               onClick={() => onSelectTab('home')}
-              className="w-full flex items-center justify-between rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-left transition-colors hover:bg-emerald-500/15 cursor-pointer"
+              className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-left transition-colors hover:opacity-90 cursor-pointer ${pulseBadge.cls}`}
             >
-              <span className="flex items-center gap-2 text-xs text-emerald-300">
+              <span className="flex items-center gap-2 text-xs">
                 <Timer className="h-3.5 w-3.5 animate-pulse" />
-                Deep work
+                {pulseBadge.label}
               </span>
-              <span className="mono-num text-xs font-medium text-emerald-200">
-                {formatTimerShort(timerRemaining)}
+              <span className="mono-num text-xs font-medium">
+                {formatElapsedShort(activePulseElapsed)}
               </span>
             </button>
           )}
@@ -131,18 +153,20 @@ export default function Navigation({
           <div className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-black font-semibold text-xs">
             P
           </div>
-          <span className="text-sm font-medium text-zinc-100">Personal OS</span>
+          <span className="font-title text-lg text-zinc-100 leading-none">
+            Personal OS
+          </span>
         </button>
 
         <div className="flex items-center gap-2">
-          {timerRunning && (
+          {pulseBadge && (
             <button
               type="button"
               onClick={() => onSelectTab('home')}
-              className="mono-num flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300"
+              className={`mono-num flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] ${pulseBadge.cls}`}
             >
               <Timer className="h-3 w-3 animate-pulse" />
-              {formatTimerShort(timerRemaining)}
+              {formatElapsedShort(activePulseElapsed)}
             </button>
           )}
           <button

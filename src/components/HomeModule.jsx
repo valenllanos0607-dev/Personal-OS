@@ -1,39 +1,47 @@
+import { useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
   Check,
+  Eye,
+  EyeOff,
   Flame,
-  Pause,
-  Play,
-  RotateCcw,
-  Timer,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
 } from 'lucide-react';
+import WorkPulseSection from './WorkPulseSection.jsx';
 import {
   DEFAULT_TRAINING_TAXONOMY,
   formatSessionTag,
   getDaySessions,
 } from '../data/trainingTaxonomy.js';
 import {
+  createId,
   formatARS,
   formatFullDateAR,
   getTodayISO,
 } from '../utils/storage.js';
 
-const PRESET_MINUTES = [15, 20, 45, 60];
+const DEFAULT_BLOCK_ORDER = ['workpulse', 'priorities', 'summary'];
 
-function formatClock(totalSeconds) {
-  const m = Math.floor(totalSeconds / 60);
-  const s = totalSeconds % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
+const BLOCK_LABELS = {
+  workpulse: 'Deep work · WorkPulse',
+  priorities: 'Prioridades de hoy',
+  summary: 'Resumen diario en tiempo real',
+};
 
 export default function HomeModule({
   home,
   setHome,
-  timer,
-  onSelectPreset,
-  onToggleTimer,
-  onResetTimer,
+  workPulse,
+  nowMs,
+  onSwitchWorkState,
+  onStopWorkPulse,
+  onDeleteWorkLog,
   habits,
   onToggleHabitToday,
   trainingLogs,
@@ -42,8 +50,45 @@ export default function HomeModule({
   planning,
   onNavigate,
 }) {
+  const [editingHome, setEditingHome] = useState(false);
+
   const todayISO = getTodayISO();
   const todayFormatted = formatFullDateAR(new Date());
+
+  const homeTitle = home.title || 'Centro de control';
+  const homeSubtitle = home.subtitle || '';
+  const blockOrder =
+    Array.isArray(home.blockOrder) && home.blockOrder.length > 0
+      ? home.blockOrder
+      : DEFAULT_BLOCK_ORDER;
+  const hiddenBlocks = Array.isArray(home.hiddenBlocks) ? home.hiddenBlocks : [];
+
+  // Editable Home layout helpers
+  const moveBlock = (blockId, direction) => {
+    const idx = blockOrder.indexOf(blockId);
+    if (idx === -1) return;
+    const nextIdx = idx + direction;
+    if (nextIdx < 0 || nextIdx >= blockOrder.length) return;
+    const nextOrder = [...blockOrder];
+    const [removed] = nextOrder.splice(idx, 1);
+    nextOrder.splice(nextIdx, 0, removed);
+    setHome((prev) => ({ ...prev, blockOrder: nextOrder }));
+  };
+
+  const toggleBlockVisibility = (blockId) => {
+    setHome((prev) => {
+      const curHidden = Array.isArray(prev.hiddenBlocks)
+        ? prev.hiddenBlocks
+        : [];
+      const exists = curHidden.includes(blockId);
+      return {
+        ...prev,
+        hiddenBlocks: exists
+          ? curHidden.filter((id) => id !== blockId)
+          : [...curHidden, blockId],
+      };
+    });
+  };
 
   // Priorities handlers
   const handleTogglePriority = (id) => {
@@ -66,12 +111,27 @@ export default function HomeModule({
     }));
   };
 
-  const prioritiesDone = home.priorities.filter((p) => p.done && p.text.trim()).length;
+  const handleAddPriority = () => {
+    setHome((prev) => ({
+      ...prev,
+      prioritiesDate: todayISO,
+      priorities: [
+        ...prev.priorities,
+        { id: createId('p'), text: '', done: false },
+      ],
+    }));
+  };
 
-  // Timer progress
-  const totalSec = timer.durationMinutes * 60;
-  const elapsedPct =
-    totalSec > 0 ? Math.min(100, ((totalSec - timer.remainingSeconds) / totalSec) * 100) : 0;
+  const handleDeletePriority = (id) => {
+    setHome((prev) => ({
+      ...prev,
+      priorities: prev.priorities.filter((p) => p.id !== id),
+    }));
+  };
+
+  const prioritiesDone = home.priorities.filter(
+    (p) => p.done && p.text.trim()
+  ).length;
 
   // Live connected summary: Habits
   const habitsDoneToday = habits.filter((h) =>
@@ -104,39 +164,117 @@ export default function HomeModule({
     (t) => t.quadrant === 'do' && !t.done
   ).length;
 
-  return (
-    <div className="space-y-5">
-      {/* Header */}
-      <header className="flex flex-col gap-1">
-        <p className="text-sm text-zinc-500">{todayFormatted}</p>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">
-          Centro de control
-        </h1>
-      </header>
+  const renderBlock = (blockId) => {
+    if (!editingHome && hiddenBlocks.includes(blockId)) return null;
+    const isHidden = hiddenBlocks.includes(blockId);
 
-      {/* Main Grid: Priorities + Deep Work */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* 3 Priorities of Today */}
-        <section className="surface-card p-5 lg:col-span-7 flex flex-col justify-between gap-4">
+    const wrapEditable = (content) => {
+      if (!editingHome) return content;
+      const idx = blockOrder.indexOf(blockId);
+      return (
+        <div
+          key={blockId}
+          className={`space-y-2 rounded-2xl border border-dashed p-2.5 transition-opacity ${
+            isHidden
+              ? 'border-zinc-800 opacity-45'
+              : 'border-[#2E2E3A] bg-[#060608]'
+          }`}
+        >
+          <div className="flex items-center justify-between px-2 py-1">
+            <span className="text-xs font-medium text-zinc-300">
+              {BLOCK_LABELS[blockId]}
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={idx === 0}
+                onClick={() => moveBlock(blockId, -1)}
+                className="rounded-lg border border-[#22222A] bg-[#101014] p-1 text-zinc-400 hover:text-white disabled:opacity-30 cursor-pointer"
+                aria-label="Subir bloque"
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={idx === blockOrder.length - 1}
+                onClick={() => moveBlock(blockId, 1)}
+                className="rounded-lg border border-[#22222A] bg-[#101014] p-1 text-zinc-400 hover:text-white disabled:opacity-30 cursor-pointer"
+                aria-label="Bajar bloque"
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleBlockVisibility(blockId)}
+                className="flex items-center gap-1 rounded-lg border border-[#22222A] bg-[#101014] px-2 py-1 text-[11px] text-zinc-300 hover:text-white cursor-pointer"
+              >
+                {isHidden ? (
+                  <>
+                    <Eye className="h-3 w-3" />
+                    <span>Mostrar</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="h-3 w-3" />
+                    <span>Ocultar</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+          {!isHidden && content}
+        </div>
+      );
+    };
+
+    if (blockId === 'workpulse') {
+      return wrapEditable(
+        <WorkPulseSection
+          key="wp"
+          workPulse={workPulse}
+          nowMs={nowMs}
+          onSwitchState={onSwitchWorkState}
+          onStopAll={onStopWorkPulse}
+          onDeleteLog={onDeleteWorkLog}
+        />
+      );
+    }
+
+    if (blockId === 'priorities') {
+      return wrapEditable(
+        <section
+          key="priorities"
+          className="surface-card p-5 flex flex-col justify-between gap-4"
+        >
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-medium text-zinc-100">
-                ¿Cuáles son tus 3 prioridades de hoy?
+              <h2 className="text-lg text-zinc-100">
+                ¿Cuáles son tus prioridades de hoy?
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Tocá cualquier línea para editarla
+                Tocá cualquier línea para editarla o sumá más objetivos
               </p>
             </div>
-            <span className="mono-num rounded-full border border-[#24242A] bg-[#141418] px-2.5 py-1 text-xs text-zinc-300">
-              {prioritiesDone}/3
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="mono-num rounded-full border border-[#24242A] bg-[#141418] px-2.5 py-1 text-xs text-zinc-300">
+                {prioritiesDone}/{home.priorities.length}
+              </span>
+              <button
+                type="button"
+                onClick={handleAddPriority}
+                className="flex items-center gap-1 rounded-xl border border-[#24242A] bg-[#121216] px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Agregar</span>
+              </button>
+            </div>
           </div>
 
           <div className="space-y-2.5">
             {home.priorities.map((item, idx) => (
               <div
                 key={item.id}
-                className="flex items-center gap-3 rounded-xl border border-[#19191E] bg-[#08080A] px-3.5 py-2.5 transition-colors focus-within:border-[#30303A]"
+                className="group flex items-center gap-3 rounded-xl border border-[#19191E] bg-[#08080A] px-3.5 py-2.5 transition-colors focus-within:border-[#30303A]"
               >
                 <button
                   type="button"
@@ -159,11 +297,20 @@ export default function HomeModule({
                     item.done ? 'line-through text-zinc-500' : 'text-zinc-100'
                   }`}
                 />
+                {home.priorities.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePriority(item.id)}
+                    aria-label="Eliminar prioridad"
+                    className="rounded-lg p-1 text-zinc-600 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             ))}
           </div>
 
-          {/* Mini quick stats bar */}
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <button
               type="button"
@@ -197,206 +344,188 @@ export default function HomeModule({
             </button>
           </div>
         </section>
+      );
+    }
 
-        {/* Deep Work Timer */}
-        <section className="surface-card p-5 lg:col-span-5 flex flex-col justify-between gap-4">
+    if (blockId === 'summary') {
+      return wrapEditable(
+        <section key="summary" className="surface-card p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Timer className="h-4 w-4 text-zinc-400" />
-              <h2 className="text-sm font-medium text-zinc-100">Deep work</h2>
-            </div>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[11px] border ${
-                timer.isRunning
-                  ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                  : timer.remainingSeconds === 0
-                  ? 'border-sky-500/25 bg-sky-500/10 text-sky-300'
-                  : 'border-[#24242A] bg-[#141418] text-zinc-400'
-              }`}
-            >
-              {timer.isRunning
-                ? 'En curso'
-                : timer.remainingSeconds === 0
-                ? 'Bloque completo'
-                : 'En pausa'}
-            </span>
-          </div>
-
-          {/* Preset pills */}
-          <div className="grid grid-cols-4 gap-1.5">
-            {PRESET_MINUTES.map((mins) => {
-              const selected = timer.durationMinutes === mins;
-              return (
-                <button
-                  key={mins}
-                  type="button"
-                  onClick={() => onSelectPreset(mins)}
-                  className={`mono-num rounded-xl py-1.5 text-xs transition-colors cursor-pointer ${
-                    selected
-                      ? 'bg-[#1D1D24] text-white border border-[#32323D] font-medium'
-                      : 'border border-[#1A1A20] bg-[#08080A] text-zinc-500 hover:text-zinc-300'
-                  }`}
-                >
-                  {mins}m
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Clock Readout */}
-          <div className="py-2 text-center">
-            <p className="mono-num text-5xl font-medium tracking-tight text-white">
-              {formatClock(timer.remainingSeconds)}
-            </p>
-            <div className="mt-4 h-1 w-full overflow-hidden rounded-full bg-[#1C1C22]">
-              <div
-                className="h-full rounded-full bg-white transition-all duration-500"
-                style={{ width: `${elapsedPct}%` }}
-              />
+            <div>
+              <h2 className="text-lg text-zinc-100">
+                Resumen diario en tiempo real
+              </h2>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                Conectado con Hábitos y Entreno
+              </p>
             </div>
           </div>
 
-          {/* Controls */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onToggleTimer}
-              className="flex-1 flex items-center justify-center gap-2 rounded-xl bg-white py-2.5 text-sm font-medium text-black transition-opacity hover:opacity-90 active:scale-[0.99] cursor-pointer"
-            >
-              {timer.isRunning ? (
-                <>
-                  <Pause className="h-4 w-4" />
-                  <span>Pausar</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-4 w-4" />
-                  <span>
-                    {timer.remainingSeconds === 0 ? 'Reiniciar' : 'Iniciar'}
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+            {/* Habits live card */}
+            <div className="rounded-2xl border border-[#19191E] bg-[#08080A] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Flame className="h-4 w-4 text-amber-400" />
+                  <span className="text-sm font-medium text-zinc-200">
+                    Hábitos de hoy
                   </span>
-                </>
-              )}
-            </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('foco', 'habitos')}
+                  className="flex items-center gap-1 text-xs text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <span className="mono-num">
+                    {habitsDoneToday}/{habits.length}
+                  </span>
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {habits.map((h) => {
+                  const done = h.completedDates.includes(todayISO);
+                  return (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() => onToggleHabitToday(h.id)}
+                      className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                        done
+                          ? 'border-white/30 bg-white text-black font-medium'
+                          : 'border-[#24242A] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {done && <Check className="h-3 w-3" strokeWidth={2.6} />}
+                      <span>{h.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Training live card */}
             <button
               type="button"
-              onClick={onResetTimer}
-              aria-label="Reiniciar temporizador"
-              className="flex items-center justify-center rounded-xl border border-[#24242A] bg-[#141418] p-2.5 text-zinc-300 hover:text-white hover:border-[#34343E] transition-colors cursor-pointer"
+              onClick={() => onNavigate('entreno')}
+              className="rounded-2xl border border-[#19191E] bg-[#08080A] p-4 text-left space-y-3 hover:border-[#2A2A32] transition-colors cursor-pointer"
             >
-              <RotateCcw className="h-4 w-4" />
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-sky-400" />
+                  <span className="text-sm font-medium text-zinc-200">
+                    Entreno y nutrición
+                  </span>
+                </div>
+                <ArrowUpRight className="h-3.5 w-3.5 text-zinc-500" />
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <p className="text-[11px] text-zinc-500">Peso actual</p>
+                  <p className="mono-num text-base font-medium text-white mt-0.5">
+                    {latestWeightEntry
+                      ? `${String(latestWeightEntry.weight).replace('.', ',')} kg`
+                      : '—'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-zinc-500">Sesión hoy</p>
+                  <p className="text-xs font-medium text-zinc-200 mt-1 truncate">
+                    {todayActivities.length > 0
+                      ? todayActivities.join(' · ')
+                      : 'Sin registrar'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-zinc-500">Macros</p>
+                  <p className="mt-1">
+                    <span
+                      className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] ${
+                        todayTraining?.macrosHit
+                          ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                          : 'border-[#24242A] bg-[#141418] text-zinc-400'
+                      }`}
+                    >
+                      {todayTraining?.macrosHit ? 'Cumplidos' : 'Pendiente'}
+                    </span>
+                  </p>
+                </div>
+              </div>
             </button>
           </div>
         </section>
+      );
+    }
+
+    return null;
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Editable Header */}
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="space-y-1 flex-1 min-w-0">
+          <p className="text-xs text-zinc-500">{todayFormatted}</p>
+          {editingHome ? (
+            <div className="space-y-2 max-w-md pt-1">
+              <input
+                type="text"
+                value={homeTitle}
+                onChange={(e) =>
+                  setHome((prev) => ({ ...prev, title: e.target.value }))
+                }
+                placeholder="Título de tu Home"
+                className="font-title w-full rounded-xl border border-[#2C2C36] bg-[#0C0C0E] px-3 py-1.5 text-2xl text-white outline-none focus:border-zinc-400"
+              />
+              <input
+                type="text"
+                value={homeSubtitle}
+                onChange={(e) =>
+                  setHome((prev) => ({ ...prev, subtitle: e.target.value }))
+                }
+                placeholder="Subtítulo o lema opcional..."
+                className="w-full rounded-xl border border-[#22222A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-300 placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+              />
+            </div>
+          ) : (
+            <>
+              <h1 className="text-white">{homeTitle}</h1>
+              {homeSubtitle && (
+                <p className="text-xs text-zinc-400">{homeSubtitle}</p>
+              )}
+            </>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setEditingHome((v) => !v)}
+          className={`self-start sm:self-auto flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
+            editingHome
+              ? 'border-white bg-white text-black font-medium'
+              : 'border-[#1C1C20] bg-[#0C0C0E] text-zinc-300 hover:border-[#2E2E38] hover:text-white'
+          }`}
+        >
+          {editingHome ? (
+            <>
+              <X className="h-3.5 w-3.5" />
+              <span>Listo</span>
+            </>
+          ) : (
+            <>
+              <Pencil className="h-3.5 w-3.5" />
+              <span>Editar Home</span>
+            </>
+          )}
+        </button>
+      </header>
+
+      {/* Ordered customizable blocks */}
+      <div className="space-y-5">
+        {blockOrder.map((blockId) => renderBlock(blockId))}
       </div>
-
-      {/* Real-time Daily Summary connected with Habits & Training */}
-      <section className="surface-card p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-medium text-zinc-100">
-              Resumen diario en tiempo real
-            </h2>
-            <p className="text-xs text-zinc-500 mt-0.5">
-              Conectado con Hábitos y Entreno
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-          {/* Habits live card */}
-          <div className="rounded-2xl border border-[#19191E] bg-[#08080A] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Flame className="h-4 w-4 text-amber-400" />
-                <span className="text-sm font-medium text-zinc-200">
-                  Hábitos de hoy
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onNavigate('foco', 'habitos')}
-                className="flex items-center gap-1 text-xs text-zinc-400 hover:text-white cursor-pointer"
-              >
-                <span className="mono-num">
-                  {habitsDoneToday}/{habits.length}
-                </span>
-                <ArrowUpRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {habits.map((h) => {
-                const done = h.completedDates.includes(todayISO);
-                return (
-                  <button
-                    key={h.id}
-                    type="button"
-                    onClick={() => onToggleHabitToday(h.id)}
-                    className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-                      done
-                        ? 'border-white/30 bg-white text-black font-medium'
-                        : 'border-[#24242A] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {done && <Check className="h-3 w-3" strokeWidth={2.6} />}
-                    <span>{h.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Training live card */}
-          <button
-            type="button"
-            onClick={() => onNavigate('entreno')}
-            className="rounded-2xl border border-[#19191E] bg-[#08080A] p-4 text-left space-y-3 hover:border-[#2A2A32] transition-colors cursor-pointer"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Activity className="h-4 w-4 text-sky-400" />
-                <span className="text-sm font-medium text-zinc-200">
-                  Entreno y nutrición
-                </span>
-              </div>
-              <ArrowUpRight className="h-3.5 w-3.5 text-zinc-500" />
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              <div>
-                <p className="text-[11px] text-zinc-500">Peso actual</p>
-                <p className="mono-num text-base font-medium text-white mt-0.5">
-                  {latestWeightEntry
-                    ? `${String(latestWeightEntry.weight).replace('.', ',')} kg`
-                    : '—'}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-zinc-500">Sesión hoy</p>
-                <p className="text-xs font-medium text-zinc-200 mt-1 truncate">
-                  {todayActivities.length > 0
-                    ? todayActivities.join(' · ')
-                    : 'Sin registrar'}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-zinc-500">Macros</p>
-                <p className="mt-1">
-                  <span
-                    className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] ${
-                      todayTraining?.macrosHit
-                        ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                        : 'border-[#24242A] bg-[#141418] text-zinc-400'
-                    }`}
-                  >
-                    {todayTraining?.macrosHit ? 'Cumplidos' : 'Pendiente'}
-                  </span>
-                </p>
-              </div>
-            </div>
-          </button>
-        </div>
-      </section>
     </div>
   );
 }
