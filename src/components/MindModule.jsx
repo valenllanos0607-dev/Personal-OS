@@ -3,19 +3,25 @@ import {
   BookMarked,
   Check,
   Cloud,
+  Compass,
   ExternalLink,
+  Eye,
+  Focus,
   Folder,
+  GitBranch,
   Hash,
   Link2,
   List,
   Loader2,
   Maximize2,
   Network,
+  Orbit,
   Plus,
   RefreshCw,
   Save,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   X,
   ZoomIn,
@@ -28,11 +34,29 @@ import {
   sanitizeNoteFilename,
 } from '../utils/obsidianMarkdown.js';
 import { buildObsidianOpenUri } from '../utils/obsidianSync.js';
+import {
+  buildCurvedEdgePath,
+  computeClusterLayout,
+  computeFitTransform,
+  computeRoadmapLayout,
+  computeRadialLayout,
+} from '../utils/graphLayout.js';
 import { formatTimeHHMM } from '../utils/marketData.js';
 import { createId, getTodayISO } from '../utils/storage.js';
 
-const CANVAS_W = 900;
-const CANVAS_H = 480;
+const CANVAS_W = 960;
+const CANVAS_H = 540;
+
+const LAYOUT_MODES = [
+  { id: 'clusters', label: 'Constelaciones', icon: Sparkles },
+  { id: 'radial', label: 'Órbita', icon: Orbit },
+  { id: 'roadmap', label: 'Ruta de estudio', icon: GitBranch },
+];
+
+function truncateLabel(text = '', max = 22) {
+  const s = String(text || '').trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
 
 export default function MindModule({
   nodes,
@@ -53,8 +77,12 @@ export default function MindModule({
   onSaveArchiveToObsidian,
 }) {
   const [view, setView] = useState('graph'); // 'graph' | 'list' | 'archivo'
+  const [layoutMode, setLayoutMode] = useState('clusters'); // 'clusters' | 'radial' | 'roadmap'
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [graphQuery, setGraphQuery] = useState('');
+  const [localFocusOnly, setLocalFocusOnly] = useState(false);
+  const [showAllLabels, setShowAllLabels] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [hoveredId, setHoveredId] = useState(null);
   const [showNewModal, setShowNewModal] = useState(false);
@@ -65,8 +93,11 @@ export default function MindModule({
   const [savingNote, setSavingNote] = useState(false);
   const [noteFeedback, setNoteFeedback] = useState(null);
 
-  // Graph pan & zoom transform
+  // Graph pan, zoom, manual drag overrides & smooth transition flag
   const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
+  const [smoothCamera, setSmoothCamera] = useState(true);
+  const [draggingNodeId, setDraggingNodeId] = useState(null);
+  const [manualPositions, setManualPositions] = useState({});
   const svgRef = useRef(null);
   const interactionRef = useRef(null);
 
@@ -139,6 +170,117 @@ export default function MindModule({
     [visibleNodes]
   );
 
+  // Compute clean, collision-free layout positions + cluster halos / roadmap columns
+  const layoutResult = useMemo(() => {
+    if (layoutMode === 'radial') return computeRadialLayout(visibleNodes);
+    if (layoutMode === 'roadmap') return computeRoadmapLayout(visibleNodes);
+    return computeClusterLayout(visibleNodes, categories);
+  }, [visibleNodes, categories, layoutMode]);
+
+  // Final rendered node positions (clean layout + any active manual drags)
+  const positionedNodes = useMemo(() => {
+    return visibleNodes.map((n) => {
+      const manual = manualPositions[n.id];
+      const computed = layoutResult.positions[n.id];
+      const x = manual?.x ?? computed?.x ?? n.x ?? 450;
+      const y = manual?.y ?? computed?.y ?? n.y ?? 260;
+      return { ...n, gx: x, gy: y };
+    });
+  }, [visibleNodes, layoutResult.positions, manualPositions]);
+
+  const positionedById = useMemo(() => {
+    const map = new Map();
+    for (const n of positionedNodes) map.set(n.id, n);
+    return map;
+  }, [positionedNodes]);
+
+  // Auto-fit viewport cleanly whenever layout mode, folder filter, or node count changes
+  const fitGraphToViewport = (customPoints = null) => {
+    const pts =
+      customPoints ||
+      positionedNodes.map((n) => ({ x: n.gx, y: n.gy }));
+    setSmoothCamera(true);
+    setTransform(computeFitTransform(pts, CANVAS_W, CANVAS_H, 76));
+  };
+
+  useEffect(() => {
+    if (view !== 'graph') return;
+    if (positionedNodes.length === 0) return;
+    const pts = positionedNodes.map((n) => ({ x: n.gx, y: n.gy }));
+    setSmoothCamera(true);
+    setTransform(computeFitTransform(pts, CANVAS_W, CANVAS_H, 78));
+  }, [layoutMode, categoryFilter, nodes.length, view]);
+
+  // Smoothly fly camera to center a specific node
+  const flyToNode = (nodeId) => {
+    const target = positionedById.get(nodeId);
+    if (!target) return;
+    setSelectedId(nodeId);
+    setShowLinkPicker(false);
+    setSmoothCamera(true);
+    setTransform((prev) => {
+      const nextScale = Math.max(prev.scale, 1.05);
+      return {
+        scale: nextScale,
+        x: Math.round(CANVAS_W / 2 - target.gx * nextScale),
+        y: Math.round(CANVAS_H / 2 - target.gy * nextScale),
+      };
+    });
+  };
+
+  // In-graph search matches
+  const graphMatches = useMemo(() => {
+    const q = graphQuery.trim().toLowerCase();
+    if (!q) return [];
+    return positionedNodes
+      .filter(
+        (n) =>
+          n.title.toLowerCase().includes(q) ||
+          (n.tags || []).some((t) => t.toLowerCase().includes(q)) ||
+          (n.category || '').toLowerCase().includes(q)
+      )
+      .slice(0, 6);
+  }, [positionedNodes, graphQuery]);
+
+  const graphMatchIdSet = useMemo(() => {
+    if (!graphQuery.trim()) return null;
+    return new Set(graphMatches.map((m) => m.id));
+  }, [graphQuery, graphMatches]);
+
+  // Learning status summary counts for didactic legend strip
+  const statusCounts = useMemo(() => {
+    let toLearn = 0;
+    let inProgress = 0;
+    let mastered = 0;
+    for (const n of visibleNodes) {
+      if (n.status === 'mastered') mastered += 1;
+      else if (n.status === 'to_learn') toLearn += 1;
+      else inProgress += 1;
+    }
+    const total = visibleNodes.length || 1;
+    return {
+      toLearn,
+      inProgress,
+      mastered,
+      total: visibleNodes.length,
+      masteredPct: Math.round((mastered / total) * 100),
+      inProgressPct: Math.round((inProgress / total) * 100),
+    };
+  }, [visibleNodes]);
+
+  // Top connected hub IDs (always show labels clearly even when zoomed out)
+  const topHubIds = useMemo(() => {
+    const scored = positionedNodes
+      .map((n) => ({
+        id: n.id,
+        deg: (n.links || []).filter((id) => visibleIdSet.has(id)).length,
+      }))
+      .sort((a, b) => b.deg - a.deg)
+      .slice(0, 8)
+      .filter((x) => x.deg > 0);
+    return new Set(scored.map((x) => x.id));
+  }, [positionedNodes, visibleIdSet]);
+
   // Deduplicated undirected edges for visible nodes
   const edges = useMemo(() => {
     const seen = new Set();
@@ -166,6 +308,22 @@ export default function MindModule({
     return new Set([focusId, ...(target.links || [])]);
   }, [focusId, nodesById]);
 
+  const selectedNeighborSet = useMemo(() => {
+    if (!selectedId) return null;
+    const target = nodesById.get(selectedId);
+    if (!target) return null;
+    return new Set([selectedId, ...(target.links || [])]);
+  }, [selectedId, nodesById]);
+
+  // Turn off local focus automatically if selection is cleared
+  useEffect(() => {
+    if (!selectedId && localFocusOnly) {
+      setLocalFocusOnly(false);
+    }
+  }, [selectedId, localFocusOnly]);
+
+  const hoveredNodeObj = hoveredId ? positionedById.get(hoveredId) || null : null;
+
   const clientToWorld = (clientX, clientY) => {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
@@ -181,6 +339,7 @@ export default function MindModule({
   const handleCanvasPointerDown = (e) => {
     if (e.target.closest('[data-node-id]')) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
+    setSmoothCamera(false);
     interactionRef.current = {
       type: 'pan',
       startClientX: e.clientX,
@@ -195,16 +354,17 @@ export default function MindModule({
     e.stopPropagation();
     svgRef.current?.setPointerCapture?.(e.pointerId);
     const world = clientToWorld(e.clientX, e.clientY);
+    setDraggingNodeId(node.id);
     interactionRef.current = {
       type: 'drag-node',
       nodeId: node.id,
       nodePath: node.path,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      offsetX: node.x - world.x,
-      offsetY: node.y - world.y,
-      lastX: node.x,
-      lastY: node.y,
+      offsetX: node.gx - world.x,
+      offsetY: node.gy - world.y,
+      lastX: node.gx,
+      lastY: node.gy,
       moved: false,
     };
   };
@@ -235,20 +395,20 @@ export default function MindModule({
       inter.lastX = nextX;
       inter.lastY = nextY;
 
+      setManualPositions((prev) => ({
+        ...prev,
+        [inter.nodeId]: { x: nextX, y: nextY },
+      }));
+
       if (obsidianConnected) {
         onSaveNodePosition?.(inter.nodeId, inter.nodePath, nextX, nextY);
-      } else {
-        setNodes((prev) =>
-          prev.map((n) =>
-            n.id === inter.nodeId ? { ...n, x: nextX, y: nextY } : n
-          )
-        );
       }
     }
   };
 
   const handlePointerUp = () => {
     const inter = interactionRef.current;
+    setDraggingNodeId(null);
     if (!inter) return;
     if (inter.type === 'drag-node' && !inter.moved) {
       setSelectedId(inter.nodeId);
@@ -262,9 +422,10 @@ export default function MindModule({
 
   const handleWheel = (e) => {
     e.preventDefault();
+    setSmoothCamera(false);
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
     setTransform((prev) => {
-      const nextScale = Math.max(0.5, Math.min(2.3, prev.scale * factor));
+      const nextScale = Math.max(0.25, Math.min(2.4, prev.scale * factor));
       const cx = CANVAS_W / 2;
       const cy = CANVAS_H / 2;
       const ratio = nextScale / prev.scale;
@@ -277,8 +438,9 @@ export default function MindModule({
   };
 
   const zoomBy = (factor) => {
+    setSmoothCamera(true);
     setTransform((prev) => {
-      const nextScale = Math.max(0.5, Math.min(2.3, prev.scale * factor));
+      const nextScale = Math.max(0.25, Math.min(2.4, prev.scale * factor));
       const cx = CANVAS_W / 2;
       const cy = CANVAS_H / 2;
       const ratio = nextScale / prev.scale;
@@ -290,7 +452,13 @@ export default function MindModule({
     });
   };
 
-  const resetView = () => setTransform({ x: 0, y: 0, scale: 1 });
+  const resetView = () => {
+    setManualPositions({});
+    const cleanPts = visibleNodes
+      .map((n) => layoutResult.positions[n.id])
+      .filter(Boolean);
+    fitGraphToViewport(cleanPts);
+  };
 
   // Create new node (Obsidian 2-way OR localStorage fallback)
   const handleCreateNode = async (e) => {
@@ -686,7 +854,7 @@ export default function MindModule({
                     <button
                       key={cn.id}
                       type="button"
-                      onClick={() => setSelectedId(cn.id)}
+                      onClick={() => flyToNode(cn.id)}
                       className="inline-flex items-center gap-1.5 rounded-full border border-[#24242C] bg-[#111115] px-2.5 py-1 text-xs text-zinc-200 hover:border-zinc-500 transition-colors cursor-pointer"
                     >
                       <span
@@ -939,185 +1107,644 @@ export default function MindModule({
       </div>
       )}
 
-      {/* VIEW 1: Interactive Neural Graph */}
+      {/* VIEW 1: Organized, Animated, Didactic Neural Graph */}
       {view === 'graph' && (
-        <div
-          className={`grid grid-cols-1 gap-4 ${
-            selectedNode ? 'lg:grid-cols-12' : ''
-          }`}
-        >
-          <div
-            className={`relative overflow-hidden rounded-2xl border border-[#1C1C20] bg-[#070709] ${
-              selectedNode ? 'lg:col-span-8' : ''
-            }`}
-            style={{
-              backgroundImage:
-                'radial-gradient(circle, rgba(255,255,255,0.06) 1px, transparent 1px)',
-              backgroundSize: '24px 24px',
-            }}
-          >
-            <div className="pointer-events-none absolute top-3 left-3.5 z-10 hidden sm:block">
-              <span className="rounded-lg border border-[#1E1E26] bg-[#0C0C0E]/85 px-2.5 py-1 text-[11px] text-zinc-500 backdrop-blur-sm">
-                Colores por carpeta raíz · Arrastrá nodos · Rueda para zoom ·
-                Tocá un nodo para editar
-              </span>
+        <div className="space-y-3">
+          {/* Didactic Graph Control Bar */}
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between rounded-2xl border border-[#1C1C20] bg-[#0C0C0E] px-3.5 py-2.5">
+            {/* 3 Layout Modes */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {LAYOUT_MODES.map((m) => {
+                const Icon = m.icon;
+                const active = layoutMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setLayoutMode(m.id);
+                      setManualPositions({});
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-all cursor-pointer ${
+                      active
+                        ? 'border-white/25 bg-[#1B1B22] text-white font-medium'
+                        : 'border-transparent bg-transparent text-zinc-400 hover:bg-[#131318] hover:text-zinc-200'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{m.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-xl border border-[#22222A] bg-[#0C0C0E]/90 p-1 backdrop-blur-md">
+            {/* In-graph Search + Local Focus + Labels Toggle + Auto-Arrange */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 sm:flex-initial sm:w-52">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
+                <input
+                  type="text"
+                  value={graphQuery}
+                  onChange={(e) => setGraphQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && graphMatches.length > 0) {
+                      e.preventDefault();
+                      flyToNode(graphMatches[0].id);
+                      setGraphQuery('');
+                    }
+                    if (e.key === 'Escape') setGraphQuery('');
+                  }}
+                  placeholder="Ir a un concepto..."
+                  className="w-full rounded-xl border border-[#22222A] bg-[#070709] pl-8 pr-7 py-1.5 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
+                {graphQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setGraphQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+
+                {graphQuery.trim() && graphMatches.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-xl border border-[#262632] bg-[#0C0C0E]/95 p-1 shadow-2xl backdrop-blur-md">
+                    {graphMatches.map((m) => {
+                      const c = getCat(m.category);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            flyToNode(m.id);
+                            setGraphQuery('');
+                          }}
+                          className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-200 hover:bg-[#1A1A22] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${c.dotClass}`}
+                            />
+                            <span className="truncate">{m.title}</span>
+                          </span>
+                          <span className="text-[10px] text-zinc-500 shrink-0">
+                            {c.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {selectedNode && (
+                <button
+                  type="button"
+                  onClick={() => setLocalFocusOnly((v) => !v)}
+                  title="Aislar solo este nodo y sus conexiones directas"
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                    localFocusOnly
+                      ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 font-medium'
+                      : 'border-[#22222A] bg-[#08080A] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Focus className="h-3.5 w-3.5" />
+                  <span>Solo vecinos</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => zoomBy(1.18)}
-                aria-label="Acercar"
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-[#1A1A22] hover:text-white cursor-pointer"
+                onClick={() => setShowAllLabels((v) => !v)}
+                title="Mostrar u ocultar todos los títulos en el mapa"
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                  showAllLabels
+                    ? 'border-white/30 bg-[#1B1B22] text-white font-medium'
+                    : 'border-[#22222A] bg-[#08080A] text-zinc-400 hover:text-zinc-200'
+                }`}
               >
-                <ZoomIn className="h-3.5 w-3.5" />
+                <Eye className="h-3.5 w-3.5" />
+                <span>Títulos</span>
               </button>
-              <button
-                type="button"
-                onClick={() => zoomBy(0.84)}
-                aria-label="Alejar"
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-[#1A1A22] hover:text-white cursor-pointer"
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
+
               <button
                 type="button"
                 onClick={resetView}
-                aria-label="Centrar red"
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-[#1A1A22] hover:text-white cursor-pointer"
+                title="Reordenar nodos y encuadrar toda la red"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#22222A] bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white cursor-pointer"
               >
-                <Maximize2 className="h-3.5 w-3.5" />
+                <Compass className="h-3.5 w-3.5" />
+                <span>Ordenar</span>
               </button>
             </div>
-
-            <svg
-              ref={svgRef}
-              viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
-              onPointerDown={handleCanvasPointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
-              onWheel={handleWheel}
-              className="h-[430px] sm:h-[500px] w-full select-none touch-none cursor-grab active:cursor-grabbing"
-            >
-              <g
-                transform={`translate(${transform.x} ${transform.y}) scale(${transform.scale})`}
-              >
-                {/* Edges */}
-                {edges.map((edge) => {
-                  const a = nodesById.get(edge.source);
-                  const b = nodesById.get(edge.target);
-                  if (!a || !b) return null;
-
-                  const isHighlighted =
-                    focusId &&
-                    (edge.source === focusId || edge.target === focusId);
-                  const isDimmed = focusId && !isHighlighted;
-
-                  return (
-                    <line
-                      key={edge.id}
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      stroke={isHighlighted ? '#e4e4e7' : '#2c2c36'}
-                      strokeWidth={isHighlighted ? 1.6 : 1}
-                      strokeOpacity={isDimmed ? 0.16 : isHighlighted ? 0.85 : 0.7}
-                    />
-                  );
-                })}
-
-                {/* Nodes */}
-                {visibleNodes.map((node) => {
-                  const cat = getCat(node.category);
-                  const degree = (node.links || []).filter((l) =>
-                    visibleIdSet.has(l)
-                  ).length;
-                  const radius = Math.min(18, 9.5 + degree * 1.6);
-                  const isSelected = selectedId === node.id;
-                  const isHovered = hoveredId === node.id;
-                  const isDimmed =
-                    focusNeighborSet && !focusNeighborSet.has(node.id);
-
-                  return (
-                    <g
-                      key={node.id}
-                      data-node-id={node.id}
-                      transform={`translate(${node.x}, ${node.y})`}
-                      onPointerDown={(e) => handleNodePointerDown(e, node)}
-                      onPointerEnter={() => setHoveredId(node.id)}
-                      onPointerLeave={() =>
-                        setHoveredId((cur) => (cur === node.id ? null : cur))
-                      }
-                      style={{
-                        opacity: isDimmed ? 0.2 : 1,
-                        transition: 'opacity 180ms ease',
-                      }}
-                      className="cursor-pointer"
-                    >
-                      <circle
-                        r={radius + (isSelected || isHovered ? 10 : 5)}
-                        fill={cat.hex}
-                        fillOpacity={
-                          isSelected ? 0.24 : isHovered ? 0.16 : 0.08
-                        }
-                      />
-
-                      {node.status === 'mastered' && (
-                        <circle
-                          r={radius + 4}
-                          fill="none"
-                          stroke={cat.hex}
-                          strokeOpacity={0.55}
-                          strokeWidth={1.2}
-                        />
-                      )}
-                      {node.status === 'to_learn' && (
-                        <circle
-                          r={radius + 4}
-                          fill="none"
-                          stroke="#71717a"
-                          strokeOpacity={0.5}
-                          strokeWidth={1.1}
-                          strokeDasharray="3 3"
-                        />
-                      )}
-
-                      <circle
-                        r={radius}
-                        fill="#0C0C0E"
-                        stroke={isSelected ? '#ffffff' : cat.hex}
-                        strokeWidth={isSelected ? 2.4 : 1.8}
-                      />
-                      <circle r={Math.max(3, radius * 0.35)} fill={cat.hex} />
-
-                      <text
-                        y={radius + 16}
-                        textAnchor="middle"
-                        fill={isSelected || isHovered ? '#ffffff' : '#d4d4d8'}
-                        fontSize="11.5"
-                        fontWeight={isSelected ? '600' : '400'}
-                        style={{
-                          fontFamily: 'var(--font-sans)',
-                          paintOrder: 'stroke',
-                          stroke: '#070709',
-                          strokeWidth: 4,
-                          strokeLinejoin: 'round',
-                        }}
-                      >
-                        {node.title}
-                      </text>
-                    </g>
-                  );
-                })}
-              </g>
-            </svg>
           </div>
 
-          {selectedNode && (
-            <div className="lg:col-span-4">{renderDetailPanel()}</div>
-          )}
+          <div
+            className={`grid grid-cols-1 gap-4 ${
+              selectedNode ? 'lg:grid-cols-12' : ''
+            }`}
+          >
+            <div
+              className={`relative overflow-hidden rounded-2xl border border-[#1C1C20] bg-[#060608] ${
+                selectedNode ? 'lg:col-span-8' : ''
+              }`}
+              style={{
+                backgroundImage:
+                  'radial-gradient(circle, rgba(255,255,255,0.055) 1px, transparent 1px)',
+                backgroundSize: '28px 28px',
+              }}
+            >
+              {/* Subtle top-left mode hint */}
+              <div className="pointer-events-none absolute top-3 left-3.5 z-10 hidden sm:flex items-center gap-2">
+                <span className="rounded-lg border border-[#1E1E26] bg-[#0C0C0E]/85 px-2.5 py-1 text-[11px] text-zinc-400 backdrop-blur-sm">
+                  {layoutMode === 'clusters'
+                    ? 'Islas ordenadas por carpeta · Tocá un nodo para explorar sus sinapsis'
+                    : layoutMode === 'radial'
+                    ? 'Nodos con más conexiones al centro · Conceptos periféricos afuera'
+                    : 'Progreso visual de aprendizaje: Por aprender → En progreso → Dominado'}
+                </span>
+              </div>
+
+              {/* Hover Floating Didactic Preview Card */}
+              {hoveredNodeObj && hoveredNodeObj.id !== selectedId && (
+                <div className="pointer-events-none absolute bottom-3 left-3.5 z-20 max-w-xs rounded-2xl border border-[#262632] bg-[#0C0C0E]/92 px-3.5 py-2.5 shadow-2xl backdrop-blur-md space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        getCat(hoveredNodeObj.category).dotClass
+                      }`}
+                    />
+                    <span className="text-[10px] text-zinc-400">
+                      {getCat(hoveredNodeObj.category).label}
+                    </span>
+                    <span className="text-zinc-600">·</span>
+                    <span className="mono-num text-[10px] text-zinc-400">
+                      {(hoveredNodeObj.links || []).filter((l) =>
+                        visibleIdSet.has(l)
+                      ).length}{' '}
+                      conexiones
+                    </span>
+                  </div>
+                  <p className="font-title text-base text-white leading-snug">
+                    {hoveredNodeObj.title}
+                  </p>
+                  {hoveredNodeObj.content && (
+                    <p className="text-[11px] text-zinc-400 line-clamp-2 leading-relaxed">
+                      {hoveredNodeObj.content}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Zoom & Fit Controls */}
+              <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-xl border border-[#22222A] bg-[#0C0C0E]/90 p-1 backdrop-blur-md">
+                <button
+                  type="button"
+                  onClick={() => zoomBy(1.22)}
+                  aria-label="Acercar"
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-[#1A1A22] hover:text-white cursor-pointer"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => zoomBy(0.82)}
+                  aria-label="Alejar"
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-[#1A1A22] hover:text-white cursor-pointer"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fitGraphToViewport()}
+                  aria-label="Encuadrar red"
+                  title="Encuadrar toda la red"
+                  className="rounded-lg p-1.5 text-zinc-400 hover:bg-[#1A1A22] hover:text-white cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <svg
+                ref={svgRef}
+                viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                onWheel={handleWheel}
+                className="h-[460px] sm:h-[540px] w-full select-none touch-none cursor-grab active:cursor-grabbing"
+              >
+                <defs>
+                  <filter
+                    id="opus-node-glow"
+                    x="-40%"
+                    y="-40%"
+                    width="180%"
+                    height="180%"
+                  >
+                    <feGaussianBlur stdDeviation="3.5" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                </defs>
+
+                <g
+                  style={{
+                    transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
+                    transformOrigin: '0 0',
+                    transition: smoothCamera
+                      ? 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+                      : 'none',
+                  }}
+                >
+                  {/* Layer 1: Cluster Halos (Constelaciones) OR Orbit Rings (Órbita) */}
+                  {!localFocusOnly &&
+                    layoutResult.halos.map((halo) => (
+                      <g
+                        key={halo.id}
+                        style={{ pointerEvents: 'none' }}
+                      >
+                        <circle
+                          cx={halo.cx}
+                          cy={halo.cy}
+                          r={halo.r}
+                          fill={halo.isOrbitGuide ? 'none' : halo.hex}
+                          fillOpacity={halo.isOrbitGuide ? 0 : 0.035}
+                          stroke={halo.hex}
+                          strokeOpacity={halo.isOrbitGuide ? 0.2 : 0.22}
+                          strokeWidth={1.1}
+                          strokeDasharray={halo.isOrbitGuide ? '4 6' : '3 5'}
+                        />
+                        <text
+                          x={halo.cx}
+                          y={halo.cy - halo.r - 10}
+                          textAnchor="middle"
+                          fill={halo.isOrbitGuide ? '#71717a' : halo.hex}
+                          fillOpacity={0.88}
+                          fontSize={halo.isOrbitGuide ? '11' : '13.5'}
+                          style={{
+                            fontFamily: halo.isOrbitGuide
+                              ? 'var(--font-sans)'
+                              : 'var(--font-display)',
+                            fontStyle: halo.isOrbitGuide ? 'normal' : 'italic',
+                            fontWeight: 500,
+                          }}
+                        >
+                          {halo.label}
+                          {!halo.isOrbitGuide ? ` (${halo.count})` : ''}
+                        </text>
+                      </g>
+                    ))}
+
+                  {/* Layer 1b: Roadmap Columns (Ruta de estudio) */}
+                  {!localFocusOnly &&
+                    layoutResult.columns.map((col) => (
+                      <g key={col.id} style={{ pointerEvents: 'none' }}>
+                        <rect
+                          x={col.x}
+                          y={col.y}
+                          width={col.width}
+                          height={col.height}
+                          rx={20}
+                          fill={col.hex}
+                          fillOpacity={0.03}
+                          stroke={col.hex}
+                          strokeOpacity={0.22}
+                          strokeWidth={1.2}
+                          strokeDasharray="4 5"
+                        />
+                        <text
+                          x={col.x + col.width / 2}
+                          y={col.y + 28}
+                          textAnchor="middle"
+                          fill={col.hex}
+                          fontSize="15"
+                          style={{
+                            fontFamily: 'var(--font-display)',
+                            fontStyle: 'italic',
+                            fontWeight: 500,
+                          }}
+                        >
+                          {col.label} ({col.count})
+                        </text>
+                        <text
+                          x={col.x + col.width / 2}
+                          y={col.y + 45}
+                          textAnchor="middle"
+                          fill="#71717a"
+                          fontSize="10.5"
+                          style={{ fontFamily: 'var(--font-sans)' }}
+                        >
+                          {col.subtitle}
+                        </text>
+                      </g>
+                    ))}
+
+                  {/* Layer 2: Curved Organic Synapses + Animated Active Pulses */}
+                  {edges.map((edge, idx) => {
+                    const a = positionedById.get(edge.source);
+                    const b = positionedById.get(edge.target);
+                    if (!a || !b) return null;
+
+                    if (
+                      localFocusOnly &&
+                      selectedNeighborSet &&
+                      !(
+                        selectedNeighborSet.has(edge.source) &&
+                        selectedNeighborSet.has(edge.target)
+                      )
+                    ) {
+                      return null;
+                    }
+
+                    const isHighlighted =
+                      focusId &&
+                      (edge.source === focusId || edge.target === focusId);
+                    const isDimmed =
+                      (focusId && !isHighlighted) ||
+                      (graphMatchIdSet &&
+                        !graphMatchIdSet.has(edge.source) &&
+                        !graphMatchIdSet.has(edge.target));
+
+                    const bendSign = idx % 2 === 0 ? 1 : -1;
+                    const pathD = buildCurvedEdgePath(
+                      a.gx,
+                      a.gy,
+                      b.gx,
+                      b.gy,
+                      bendSign
+                    );
+                    const accentHex = isHighlighted
+                      ? getCat(
+                          edge.source === focusId ? a.category : b.category
+                        ).hex
+                      : '#2c2c38';
+
+                    return (
+                      <g key={edge.id}>
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke={isHighlighted ? accentHex : '#2a2a36'}
+                          strokeWidth={isHighlighted ? 1.8 : 1}
+                          strokeOpacity={
+                            isDimmed ? 0.1 : isHighlighted ? 0.65 : 0.42
+                          }
+                          style={{
+                            transition:
+                              'stroke-opacity 220ms ease, stroke 220ms ease',
+                          }}
+                        />
+
+                        {isHighlighted && (
+                          <>
+                            <path
+                              d={pathD}
+                              fill="none"
+                              stroke="#ffffff"
+                              strokeWidth={1.6}
+                              strokeOpacity={0.7}
+                              className="neural-synapse-active"
+                            />
+                            <circle
+                              r="2.6"
+                              fill="#ffffff"
+                              filter="url(#opus-node-glow)"
+                            >
+                              <animateMotion
+                                dur={`${1.6 + (idx % 3) * 0.35}s`}
+                                repeatCount="indefinite"
+                                path={pathD}
+                              />
+                            </circle>
+                          </>
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  {/* Layer 3: Animated Nodes */}
+                  {positionedNodes.map((node) => {
+                    if (
+                      localFocusOnly &&
+                      selectedNeighborSet &&
+                      !selectedNeighborSet.has(node.id)
+                    ) {
+                      return null;
+                    }
+
+                    const cat = getCat(node.category);
+                    const degree = (node.links || []).filter((l) =>
+                      visibleIdSet.has(l)
+                    ).length;
+                    const radius = Math.min(18, 9 + degree * 1.45);
+                    const isSelected = selectedId === node.id;
+                    const isHovered = hoveredId === node.id;
+                    const isMatch = graphMatchIdSet?.has(node.id);
+                    const isNeighbor =
+                      focusNeighborSet && focusNeighborSet.has(node.id);
+
+                    const isDimmed =
+                      (focusNeighborSet && !isNeighbor) ||
+                      (graphMatchIdSet && !isMatch);
+
+                    // Clean Level-Of-Detail label visibility (no text soup!)
+                    const shouldShowLabel =
+                      showAllLabels ||
+                      isSelected ||
+                      isHovered ||
+                      isMatch ||
+                      (focusId && isNeighbor) ||
+                      positionedNodes.length <= 18 ||
+                      transform.scale >= 0.88 ||
+                      topHubIds.has(node.id);
+
+                    const displayTitle =
+                      isSelected || isHovered
+                        ? node.title
+                        : truncateLabel(node.title, 20);
+
+                    const isBeingDragged = draggingNodeId === node.id;
+
+                    return (
+                      <g
+                        key={node.id}
+                        data-node-id={node.id}
+                        onPointerDown={(e) => handleNodePointerDown(e, node)}
+                        onPointerEnter={() => setHoveredId(node.id)}
+                        onPointerLeave={() =>
+                          setHoveredId((cur) => (cur === node.id ? null : cur))
+                        }
+                        style={{
+                          transform: `translate(${node.gx}px, ${node.gy}px)`,
+                          opacity: isDimmed ? 0.16 : 1,
+                          transition: isBeingDragged
+                            ? 'opacity 180ms ease'
+                            : 'transform 520ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease',
+                        }}
+                        className="cursor-pointer"
+                      >
+                        {/* Sonar pulse ring when selected */}
+                        {isSelected && (
+                          <circle
+                            r={radius + 6}
+                            fill="none"
+                            stroke={cat.hex}
+                            strokeWidth={1.6}
+                            className="neural-sonar-ring"
+                          />
+                        )}
+
+                        {/* Soft ambient glow */}
+                        <circle
+                          r={radius + (isSelected || isHovered || isMatch ? 11 : 6)}
+                          fill={cat.hex}
+                          className={
+                            isSelected || topHubIds.has(node.id)
+                              ? 'neural-halo-breathe'
+                              : ''
+                          }
+                          fillOpacity={
+                            isSelected || isMatch
+                              ? 0.28
+                              : isHovered
+                              ? 0.2
+                              : 0.09
+                          }
+                        />
+
+                        {/* Learning status outer ring */}
+                        {node.status === 'mastered' && (
+                          <circle
+                            r={radius + 4}
+                            fill="none"
+                            stroke="#34D399"
+                            strokeOpacity={0.7}
+                            strokeWidth={1.3}
+                          />
+                        )}
+                        {node.status === 'to_learn' && (
+                          <circle
+                            r={radius + 4}
+                            fill="none"
+                            stroke="#71717a"
+                            strokeOpacity={0.55}
+                            strokeWidth={1.15}
+                            strokeDasharray="3 3"
+                          />
+                        )}
+
+                        {/* Main node body */}
+                        <circle
+                          r={radius}
+                          fill="#0B0B0E"
+                          stroke={isSelected || isMatch ? '#ffffff' : cat.hex}
+                          strokeWidth={isSelected || isMatch ? 2.4 : 1.8}
+                          filter={
+                            isSelected || isHovered
+                              ? 'url(#opus-node-glow)'
+                              : undefined
+                          }
+                        />
+                        <circle
+                          r={Math.max(3, radius * 0.36)}
+                          fill={isSelected ? '#ffffff' : cat.hex}
+                        />
+
+                        {/* Clean readable label */}
+                        {shouldShowLabel && (
+                          <text
+                            y={radius + 16}
+                            textAnchor="middle"
+                            fill={
+                              isSelected || isHovered || isMatch
+                                ? '#ffffff'
+                                : '#d4d4d8'
+                            }
+                            fontSize={isSelected || isHovered ? '12.5' : '11'}
+                            fontWeight={
+                              isSelected || isHovered || isMatch ? '600' : '400'
+                            }
+                            style={{
+                              fontFamily: 'var(--font-sans)',
+                              paintOrder: 'stroke',
+                              stroke: '#060608',
+                              strokeWidth: 4.5,
+                              strokeLinejoin: 'round',
+                              pointerEvents: 'none',
+                            }}
+                          >
+                            {displayTitle}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </g>
+              </svg>
+            </div>
+
+            {selectedNode && (
+              <div className="lg:col-span-4">{renderDetailPanel()}</div>
+            )}
+          </div>
+
+          {/* Didactic Legend & Learning Progress Strip */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-[#19191F] bg-[#0A0A0D] px-4 py-3 text-[11px] text-zinc-400">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full border border-emerald-400 bg-emerald-400/20" />
+                <span>
+                  Dominado{' '}
+                  <strong className="mono-num text-zinc-200">
+                    {statusCounts.mastered}
+                  </strong>
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full border border-amber-400/70 bg-amber-400/15" />
+                <span>
+                  En progreso{' '}
+                  <strong className="mono-num text-zinc-200">
+                    {statusCounts.inProgress}
+                  </strong>
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full border border-dashed border-zinc-500" />
+                <span>
+                  Por aprender{' '}
+                  <strong className="mono-num text-zinc-200">
+                    {statusCounts.toLearn}
+                  </strong>
+                </span>
+              </span>
+              <span className="hidden md:inline text-zinc-600">·</span>
+              <span className="hidden md:inline text-zinc-500">
+                Tamaño del nodo = cantidad de conexiones
+              </span>
+            </div>
+
+            {/* Mini Mastery Progress Bar */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              <span className="mono-num text-zinc-400">
+                Dominio {statusCounts.masteredPct}%
+              </span>
+              <div className="flex h-1.5 w-28 overflow-hidden rounded-full bg-[#18181E] gap-[1px]">
+                <div
+                  style={{ width: `${statusCounts.masteredPct}%` }}
+                  className="bg-emerald-400 transition-all duration-300"
+                />
+                <div
+                  style={{ width: `${statusCounts.inProgressPct}%` }}
+                  className="bg-amber-400/75 transition-all duration-300"
+                />
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

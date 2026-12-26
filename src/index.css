@@ -78,6 +78,56 @@ h1 {
   border-radius: 9999px;
 }
 
+/* Neural Graph subtle animations */
+@keyframes opus-synapse-flow {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes opus-sonar-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+
+@keyframes opus-node-breathe {
+  0%,
+  100% {
+    opacity: 0.14;
+  }
+  50% {
+    opacity: 0.28;
+  }
+}
+
+.neural-synapse-active {
+  stroke-dasharray: 6 8;
+  animation: opus-synapse-flow 1.15s linear infinite;
+}
+
+.neural-sonar-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: opus-sonar-ring 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.neural-halo-breathe {
+  animation: opus-node-breathe 3.6s ease-in-out infinite;
+}
+
 ::-webkit-scrollbar-thumb:hover {
   background: #32323a;
 }
