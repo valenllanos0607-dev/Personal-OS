@@ -11,12 +11,15 @@ import WeeklyReviewModal from './components/WeeklyReviewModal.jsx';
 import {
   FINANCE_CATEGORIES,
   MIND_CATEGORIES,
+  createInitialCultureArchive,
   createInitialExams,
   createInitialFinance,
   createInitialHabits,
   createInitialHome,
   createInitialMind,
   createInitialPlanning,
+  createInitialProjects,
+  createInitialRadarEvents,
   createInitialTraining,
   createInitialWorkPulse,
 } from './data/initialData.js';
@@ -113,6 +116,22 @@ export default function App() {
   const [weeklyReviews, setWeeklyReviews] = useLocalStorage(
     'pos_weekly_reviews_v1',
     []
+  );
+  const [cultureArchive, setCultureArchive] = useLocalStorage(
+    'pos_culture_archive_v1',
+    createInitialCultureArchive
+  );
+  const [nightJournal, setNightJournal] = useLocalStorage(
+    'pos_night_journal_v1',
+    {}
+  );
+  const [projects, setProjects] = useLocalStorage(
+    'pos_projects_v1',
+    createInitialProjects
+  );
+  const [radarEvents, setRadarEvents] = useLocalStorage(
+    'pos_radar_events_v1',
+    createInitialRadarEvents
   );
   const [showWeeklyReview, setShowWeeklyReview] = useState(false);
 
@@ -571,6 +590,43 @@ export default function App() {
     setToast(`Revisión semanal guardada en Obsidian (${path}).`);
   };
 
+  const handleSaveArchiveToObsidian = async ({ path, markdown, title }) => {
+    const existing = obsidianFiles.find((f) => f.path === path);
+    let savedSha = existing?.sha || null;
+
+    if ((obsidianConfig?.mode || 'github') === 'local') {
+      if (!localDirHandleRef.current) {
+        throw new Error(
+          'Re-seleccioná tu carpeta local del Vault en Ajustes → Mente / Obsidian para guardar la reflexión.'
+        );
+      }
+      const res = await writeNoteToLocalVault(
+        localDirHandleRef.current,
+        path,
+        markdown
+      );
+      savedSha = res.sha;
+    } else {
+      const res = await saveNoteToGitHub(obsidianConfig, {
+        path,
+        content: markdown,
+        sha: existing?.sha || null,
+        message: `Opus: archivar reflexión ${title}`,
+      });
+      savedSha = res.sha;
+    }
+
+    setObsidianFiles((prev) => [
+      ...prev.filter((f) => f.path !== path),
+      { path, sha: savedSha, content: markdown },
+    ]);
+    setObsidianMeta((prev) => ({
+      ...prev,
+      syncedAt: new Date().toISOString(),
+    }));
+    setToast(`Reflexión guardada en Obsidian (${path}).`);
+  };
+
   // WorkPulse state transitions
   const commitActiveInterval = (prev, now) => {
     if (!prev?.active) return prev?.logs || [];
@@ -708,7 +764,7 @@ export default function App() {
   // Full backup & reset handlers for Settings
   const handleExportFullBackup = () => ({
     app: 'Opus',
-    version: 5,
+    version: 6,
     exportedAt: new Date().toISOString(),
     data: {
       finance,
@@ -718,6 +774,10 @@ export default function App() {
       planning,
       exams,
       weeklyReviews,
+      cultureArchive,
+      nightJournal,
+      projects,
+      radarEvents,
       trainingLogs,
       mindNodes,
       financeCategories,
@@ -738,6 +798,11 @@ export default function App() {
     if (Array.isArray(d.planning)) setPlanning(d.planning);
     if (Array.isArray(d.exams)) setExams(d.exams);
     if (Array.isArray(d.weeklyReviews)) setWeeklyReviews(d.weeklyReviews);
+    if (Array.isArray(d.cultureArchive)) setCultureArchive(d.cultureArchive);
+    if (d.nightJournal && typeof d.nightJournal === 'object')
+      setNightJournal(d.nightJournal);
+    if (Array.isArray(d.projects)) setProjects(d.projects);
+    if (Array.isArray(d.radarEvents)) setRadarEvents(d.radarEvents);
     if (d.trainingLogs) setTrainingLogs(d.trainingLogs);
     if (Array.isArray(d.mindNodes)) setMindNodes(d.mindNodes);
     if (d.financeCategories) setFinanceCategories(d.financeCategories);
@@ -764,6 +829,10 @@ export default function App() {
     setPlanning(createInitialPlanning());
     setExams(createInitialExams());
     setWeeklyReviews([]);
+    setCultureArchive(createInitialCultureArchive());
+    setNightJournal({});
+    setProjects(createInitialProjects());
+    setRadarEvents(createInitialRadarEvents());
     setTrainingLogs(createInitialTraining());
     setMindNodes(createInitialMind());
     setFinanceCategories(FINANCE_CATEGORIES);
@@ -949,6 +1018,9 @@ export default function App() {
               onSelectWorkExam={handleSelectWorkExam}
               onStartStudyExam={handleStartStudyExam}
               exams={exams}
+              radarEvents={radarEvents}
+              nightJournal={nightJournal}
+              setNightJournal={setNightJournal}
               habits={habits}
               onToggleHabitToday={handleToggleHabitToday}
               trainingLogs={trainingLogs}
@@ -982,6 +1054,10 @@ export default function App() {
               setPlanning={setPlanning}
               exams={exams}
               setExams={setExams}
+              projects={projects}
+              setProjects={setProjects}
+              radarEvents={radarEvents}
+              setRadarEvents={setRadarEvents}
               workPulse={workPulse}
               nowMs={nowMs}
               onStartStudyExam={handleStartStudyExam}
@@ -1015,6 +1091,9 @@ export default function App() {
               onDeleteObsidianNote={handleDeleteObsidianNote}
               onSaveNodePosition={handleSaveObsidianNodePosition}
               onOpenObsidianSettings={() => handleNavigate('ajustes', 'mente')}
+              archiveItems={cultureArchive}
+              setArchiveItems={setCultureArchive}
+              onSaveArchiveToObsidian={handleSaveArchiveToObsidian}
             />
           )}
 
@@ -1062,6 +1141,7 @@ export default function App() {
         finance={finance}
         habits={habits}
         trainingLogs={trainingLogs}
+        nightJournal={nightJournal}
         obsidianConnected={Boolean(obsidianMeta?.connected)}
         obsidianFolders={obsidianGraph ? obsidianGraph.folders : []}
         onSaveToObsidian={handleSaveWeeklyReviewToObsidian}

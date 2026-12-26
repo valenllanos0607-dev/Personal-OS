@@ -18,6 +18,7 @@ export function computeWeeklyReviewMetrics({
   finance,
   habits = [],
   trainingLogs = {},
+  nightJournal = {},
 }) {
   const todayISO = getTodayISO();
   const startISO = offsetDaysISO(-6);
@@ -84,6 +85,19 @@ export function computeWeeklyReviewMetrics({
   const loadMetrics = computeWeeklyLoadMetrics(trainingLogs);
   const trainingHours = Number((loadMetrics.totalWeekMinutes / 60).toFixed(1));
 
+  // 5. Night Journal ("Cierre del día") entries in last 7 days
+  const nightClosures = Object.values(nightJournal || {})
+    .filter(
+      (entry) =>
+        entry &&
+        entry.date >= startISO &&
+        entry.date <= todayISO &&
+        (entry.good?.trim() ||
+          entry.learning?.trim() ||
+          entry.tomorrowFocus?.trim())
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
+
   return {
     startISO,
     endISO: todayISO,
@@ -115,6 +129,7 @@ export function computeWeeklyReviewMetrics({
       deltaPct: loadMetrics.deltaPct,
       status: loadMetrics.status,
     },
+    nightClosures,
   };
 }
 
@@ -159,6 +174,20 @@ export function buildWeeklyReviewMarkdown({
     adjustText,
     '',
   ];
+
+  if (Array.isArray(metrics.nightClosures) && metrics.nightClosures.length > 0) {
+    lines.push('## Cierres del día registrados', '');
+    for (const entry of metrics.nightClosures) {
+      const pieces = [];
+      if (entry.good?.trim()) pieces.push(`Bueno: ${entry.good.trim()}`);
+      if (entry.learning?.trim())
+        pieces.push(`Aprendizaje: ${entry.learning.trim()}`);
+      if (entry.tomorrowFocus?.trim())
+        pieces.push(`Foco sig.: ${entry.tomorrowFocus.trim()}`);
+      lines.push(`- **${entry.date}**: ${pieces.join(' · ')}`);
+    }
+    lines.push('');
+  }
 
   return lines.join('\n');
 }

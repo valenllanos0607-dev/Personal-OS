@@ -5,14 +5,19 @@ import {
   ArrowUp,
   ArrowUpRight,
   CalendarCheck2,
+  CalendarPlus,
   Check,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
   Flame,
   GraduationCap,
+  Moon,
   Pencil,
   Play,
   Plus,
+  Radar,
   Trash2,
   X,
 } from 'lucide-react';
@@ -31,6 +36,12 @@ import {
   getNearestExam,
 } from '../utils/exams.js';
 import {
+  EVENT_CATEGORIES,
+  buildGoogleCalendarUrl,
+  formatEventCountdown,
+  getSortedUpcomingEvents,
+} from '../utils/calendarBridge.js';
+import {
   createId,
   formatARS,
   formatFullDateAR,
@@ -38,13 +49,22 @@ import {
   getTodayISO,
 } from '../utils/storage.js';
 
-const DEFAULT_BLOCK_ORDER = ['exam', 'workpulse', 'priorities', 'summary'];
+const DEFAULT_BLOCK_ORDER = [
+  'exam',
+  'radar',
+  'workpulse',
+  'priorities',
+  'summary',
+  'night_journal',
+];
 
 const BLOCK_LABELS = {
   exam: 'Próximo examen',
+  radar: 'Radar · Próximo evento',
   workpulse: 'Deep work · WorkPulse',
   priorities: 'Prioridades de hoy',
   summary: 'Resumen diario en tiempo real',
+  night_journal: 'Bitácora nocturna · Cierre del día',
 };
 
 export default function HomeModule({
@@ -59,6 +79,9 @@ export default function HomeModule({
   onSelectWorkExam,
   onStartStudyExam,
   exams = [],
+  radarEvents = [],
+  nightJournal = {},
+  setNightJournal,
   habits,
   onToggleHabitToday,
   trainingLogs,
@@ -69,10 +92,14 @@ export default function HomeModule({
   onOpenWeeklyReview,
 }) {
   const [editingHome, setEditingHome] = useState(false);
+  const [nightOpen, setNightOpen] = useState(false);
+  const [showPastClosures, setShowPastClosures] = useState(false);
 
   const todayISO = getTodayISO();
-  const isSunday = new Date().getDay() === 0;
-  const todayFormatted = formatFullDateAR(new Date());
+  const nowDate = new Date();
+  const isSunday = nowDate.getDay() === 0;
+  const isEvening = nowDate.getHours() >= 20;
+  const todayFormatted = formatFullDateAR(nowDate);
 
   const homeTitle = home.title || 'Centro de control';
   const homeSubtitle = home.subtitle || '';
@@ -80,17 +107,58 @@ export default function HomeModule({
     Array.isArray(home.blockOrder) && home.blockOrder.length > 0
       ? home.blockOrder
       : DEFAULT_BLOCK_ORDER;
+  const topAutoBlocks = ['exam', 'radar'];
   const blockOrder = [
-    ...DEFAULT_BLOCK_ORDER.filter(
-      (id) => id === 'exam' && !storedOrder.includes(id)
-    ),
+    ...topAutoBlocks.filter((id) => !storedOrder.includes(id)),
     ...storedOrder.filter((id) => DEFAULT_BLOCK_ORDER.includes(id)),
     ...DEFAULT_BLOCK_ORDER.filter(
-      (id) => id !== 'exam' && !storedOrder.includes(id)
+      (id) => !topAutoBlocks.includes(id) && !storedOrder.includes(id)
     ),
   ];
   const hiddenBlocks = Array.isArray(home.hiddenBlocks) ? home.hiddenBlocks : [];
   const nearestExam = getNearestExam(exams, todayISO);
+  const nearestEvent = getSortedUpcomingEvents(radarEvents, todayISO)[0] || null;
+
+  const todayClosure = nightJournal?.[todayISO] || {
+    date: todayISO,
+    good: '',
+    learning: '',
+    tomorrowFocus: '',
+  };
+  const todayClosureCount = [
+    todayClosure.good,
+    todayClosure.learning,
+    todayClosure.tomorrowFocus,
+  ].filter((v) => String(v || '').trim()).length;
+
+  const recentClosures = Object.values(nightJournal || {})
+    .filter(
+      (e) =>
+        e &&
+        e.date !== todayISO &&
+        (e.good?.trim() || e.learning?.trim() || e.tomorrowFocus?.trim())
+    )
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 5);
+
+  const updateTodayClosure = (field, value) => {
+    setNightJournal?.((prev) => {
+      const cur = prev?.[todayISO] || {
+        date: todayISO,
+        good: '',
+        learning: '',
+        tomorrowFocus: '',
+      };
+      return {
+        ...(prev || {}),
+        [todayISO]: {
+          ...cur,
+          [field]: value,
+          updatedAt: new Date().toISOString(),
+        },
+      };
+    });
+  };
 
   // Editable Home layout helpers
   const moveBlock = (blockId, direction) => {
@@ -365,6 +433,81 @@ export default function HomeModule({
       );
     }
 
+    if (blockId === 'radar') {
+      if (!nearestEvent && !editingHome) return null;
+      const cat = nearestEvent
+        ? EVENT_CATEGORIES[nearestEvent.category] || EVENT_CATEGORIES.otro
+        : EVENT_CATEGORIES.otro;
+
+      return wrapEditable(
+        nearestEvent ? (
+          <section
+            key="radar"
+            className="surface-card px-4 py-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#24242C] bg-[#121216] text-zinc-200">
+                <Radar className="h-4 w-4" strokeWidth={1.8} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${cat.badgeClass}`}
+                  >
+                    {cat.label}
+                  </span>
+                  <p className="text-sm font-medium text-zinc-100 truncate">
+                    {nearestEvent.title}
+                  </p>
+                </div>
+                <p className="mono-num text-xs text-zinc-400 mt-0.5">
+                  {formatEventCountdown(nearestEvent, todayISO)} ·{' '}
+                  <span className="text-zinc-500">
+                    {formatShortDate(nearestEvent.date)}
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={buildGoogleCalendarUrl(nearestEvent)}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Enviar a Google / Notion Calendar"
+                className="inline-flex items-center gap-1 rounded-xl border border-[#24242C] bg-[#121216] px-2.5 py-1.5 text-xs text-zinc-200 hover:border-zinc-500 hover:text-white"
+              >
+                <CalendarPlus className="h-3.5 w-3.5 text-sky-400" />
+                <span>Calendar</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => onNavigate('foco')}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#24242C] bg-[#101014] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white cursor-pointer"
+              >
+                <span>Radar</span>
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </section>
+        ) : (
+          <section
+            key="radar"
+            className="surface-card px-4 py-3 text-xs text-zinc-500 flex items-center justify-between"
+          >
+            <span>Sin eventos próximos en el Radar</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('foco')}
+              className="text-zinc-300 hover:text-white underline underline-offset-2 cursor-pointer"
+            >
+              Agendar en Foco
+            </button>
+          </section>
+        )
+      );
+    }
+
     if (blockId === 'workpulse') {
       return wrapEditable(
         <WorkPulseSection
@@ -596,6 +739,161 @@ export default function HomeModule({
               </div>
             </button>
           </div>
+        </section>
+      );
+    }
+
+    if (blockId === 'night_journal') {
+      return wrapEditable(
+        <section key="night_journal" className="surface-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setNightOpen((v) => !v)}
+            className="w-full flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-[#101014] transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${
+                  isEvening
+                    ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300'
+                    : 'border-[#22222A] bg-[#121216] text-zinc-400'
+                }`}
+              >
+                <Moon className="h-4 w-4" strokeWidth={1.8} />
+              </div>
+              <div className="text-left min-w-0">
+                <h2 className="text-base text-zinc-100 leading-tight">
+                  Cierre del día
+                </h2>
+                <p className="text-[11px] text-zinc-500 mt-0.5 truncate">
+                  Bitácora nocturna · 3 líneas rápidas conectadas al ritual del
+                  domingo
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={`mono-num rounded-full border px-2.5 py-0.5 text-[11px] ${
+                  todayClosureCount === 3
+                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                    : todayClosureCount > 0
+                    ? 'border-indigo-500/25 bg-indigo-500/10 text-indigo-300'
+                    : 'border-[#24242A] bg-[#141418] text-zinc-500'
+                }`}
+              >
+                {todayClosureCount === 3
+                  ? 'Completo 3/3'
+                  : todayClosureCount > 0
+                  ? `${todayClosureCount}/3`
+                  : 'Pendiente'}
+              </span>
+              {nightOpen ? (
+                <ChevronUp className="h-4 w-4 text-zinc-500" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-zinc-500" />
+              )}
+            </div>
+          </button>
+
+          {nightOpen && (
+            <div className="border-t border-[#18181E] px-5 py-4 space-y-3">
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-zinc-400">
+                    1. Algo bueno de hoy
+                  </label>
+                  <input
+                    type="text"
+                    value={todayClosure.good || ''}
+                    onChange={(e) => updateTodayClosure('good', e.target.value)}
+                    placeholder="Un logro, charla, entreno o momento que sumó..."
+                    className="w-full rounded-xl border border-[#202028] bg-[#070709] px-3.5 py-2 text-base sm:text-xs text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-zinc-400">
+                    2. Un aprendizaje o ajuste
+                  </label>
+                  <input
+                    type="text"
+                    value={todayClosure.learning || ''}
+                    onChange={(e) =>
+                      updateTodayClosure('learning', e.target.value)
+                    }
+                    placeholder="Qué mejorar o evitar repetir mañana..."
+                    className="w-full rounded-xl border border-[#202028] bg-[#070709] px-3.5 py-2 text-base sm:text-xs text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] text-zinc-400">
+                    3. Foco principal para mañana
+                  </label>
+                  <input
+                    type="text"
+                    value={todayClosure.tomorrowFocus || ''}
+                    onChange={(e) =>
+                      updateTodayClosure('tomorrowFocus', e.target.value)
+                    }
+                    placeholder="La única cosa que hace que mañana sea un gran día..."
+                    className="w-full rounded-xl border border-[#202028] bg-[#070709] px-3.5 py-2 text-base sm:text-xs text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                </div>
+              </div>
+
+              {recentClosures.length > 0 && (
+                <div className="pt-2 border-t border-[#16161C]">
+                  <button
+                    type="button"
+                    onClick={() => setShowPastClosures((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                  >
+                    {showPastClosures ? (
+                      <ChevronUp className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
+                    <span>Cierres recientes ({recentClosures.length})</span>
+                  </button>
+
+                  {showPastClosures && (
+                    <div className="mt-2 space-y-1.5">
+                      {recentClosures.map((entry) => (
+                        <div
+                          key={entry.date}
+                          className="rounded-xl border border-[#18181E] bg-[#070709] px-3 py-2 text-[11px] space-y-0.5"
+                        >
+                          <p className="mono-num text-zinc-400 font-medium">
+                            {formatShortDate(entry.date)}
+                          </p>
+                          {entry.good?.trim() && (
+                            <p className="text-zinc-300">
+                              <span className="text-zinc-500">Bueno:</span>{' '}
+                              {entry.good}
+                            </p>
+                          )}
+                          {entry.learning?.trim() && (
+                            <p className="text-zinc-300">
+                              <span className="text-zinc-500">Ajuste:</span>{' '}
+                              {entry.learning}
+                            </p>
+                          )}
+                          {entry.tomorrowFocus?.trim() && (
+                            <p className="text-zinc-300">
+                              <span className="text-zinc-500">Foco:</span>{' '}
+                              {entry.tomorrowFocus}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       );
     }

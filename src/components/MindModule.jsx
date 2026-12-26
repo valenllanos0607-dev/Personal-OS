@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookMarked,
   Check,
   Cloud,
   ExternalLink,
@@ -20,6 +21,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import CultureArchiveSection from './CultureArchiveSection.jsx';
 import { MIND_CATEGORIES, MIND_STATUSES } from '../data/initialData.js';
 import {
   INTERNAL_TO_OBSIDIAN_STATUS,
@@ -46,8 +48,11 @@ export default function MindModule({
   onDeleteObsidianNote,
   onSaveNodePosition,
   onOpenObsidianSettings,
+  archiveItems = [],
+  setArchiveItems,
+  onSaveArchiveToObsidian,
 }) {
-  const [view, setView] = useState('graph'); // 'graph' | 'list'
+  const [view, setView] = useState('graph'); // 'graph' | 'list' | 'archivo'
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState(null);
@@ -833,24 +838,49 @@ export default function MindModule({
               <List className="h-3.5 w-3.5" />
               <span>Lista</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setView('archivo')}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                view === 'archivo'
+                  ? 'bg-[#1D1D24] text-white font-medium'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <BookMarked className="h-3.5 w-3.5" />
+              <span>Archivo</span>
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setForm((p) => ({ ...p, folder: defaultFolder }));
-              setShowNewModal(true);
-            }}
-            className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 active:scale-[0.98] cursor-pointer"
-          >
-            <Plus className="h-4 w-4" strokeWidth={2.2} />
-            <span>Nuevo nodo</span>
-          </button>
+          {view !== 'archivo' && (
+            <button
+              type="button"
+              onClick={() => {
+                setForm((p) => ({ ...p, folder: defaultFolder }));
+                setShowNewModal(true);
+              }}
+              className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 active:scale-[0.98] cursor-pointer"
+            >
+              <Plus className="h-4 w-4" strokeWidth={2.2} />
+              <span>Nuevo nodo</span>
+            </button>
+          )}
         </div>
       </header>
 
+      {/* VIEW 3: Archivo / Cultura + Journal */}
+      {view === 'archivo' && (
+        <CultureArchiveSection
+          items={archiveItems}
+          setItems={setArchiveItems}
+          obsidianConnected={obsidianConnected}
+          obsidianFolders={folders}
+          onSaveArchiveToObsidian={onSaveArchiveToObsidian}
+        />
+      )}
+
       {/* Discreet Offline / Connect Obsidian Banner */}
-      {!obsidianConnected && (
+      {view !== 'archivo' && !obsidianConnected && (
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-[#1E1E26] bg-[#0C0C0E] px-4 py-3">
           <div className="flex items-center gap-2.5 text-xs text-zinc-400">
             <Cloud className="h-4 w-4 text-violet-400 shrink-0" />
@@ -871,13 +901,14 @@ export default function MindModule({
         </div>
       )}
 
-      {obsidianState?.error && (
+      {view !== 'archivo' && obsidianState?.error && (
         <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
           {obsidianState.error}
         </div>
       )}
 
       {/* Folder / Category Filter Bar */}
+      {view !== 'archivo' && (
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -906,6 +937,7 @@ export default function MindModule({
           </button>
         ))}
       </div>
+      )}
 
       {/* VIEW 1: Interactive Neural Graph */}
       {view === 'graph' && (

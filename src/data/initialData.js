@@ -941,3 +941,93 @@ export function createInitialExams() {
     },
   ];
 }
+
+export function createInitialCultureArchive() {
+  return [
+    {
+      id: 'cult_1',
+      title: 'Dune: Part Two',
+      type: 'pelicula',
+      status: 'completed',
+      completedDate: offsetDaysISO(-14),
+      score: 94,
+      review:
+        'Escala visual y diseño sonoro descomunales. La transformación trágica de Paul se siente inevitable sin perder pulso humano.',
+      quote: 'Long live the fighters.',
+      tags: ['#spoiler-free', '#obra-maestra'],
+    },
+    {
+      id: 'cult_2',
+      title: 'Elden Ring',
+      type: 'videojuego',
+      status: 'completed',
+      completedDate: offsetDaysISO(-40),
+      score: 96,
+      review:
+        'Exploración sin flechas ni ruido visual. Cada rincón premia la curiosidad y el ritmo de combate exige lectura real.',
+      quote: 'Put these foolish ambitions to rest.',
+      tags: ['#obra-maestra', '#recomendado'],
+    },
+    {
+      id: 'cult_3',
+      title: 'Meditaciones — Marco Aurelio',
+      type: 'libro',
+      status: 'in_progress',
+      completedDate: '',
+      score: 91,
+      review:
+        'Lectura para volver de a dos páginas por noche. Claridad quirúrgica para separar lo controlable del ruido.',
+      quote: 'El impedimento a la acción hace avanzar la acción.',
+      tags: ['#rewatch', '#favorito'],
+    },
+  ];
+}
+
+export function createInitialProjects() {
+  return [
+    {
+      id: 'proj_1',
+      name: 'Portfolio personal + GitHub limpio',
+      tag: 'Tech',
+      targetDate: offsetDaysISO(21),
+      milestones: [
+        { id: 'ms_1', text: 'Definir estructura y proyectos destacados', done: true },
+        { id: 'ms_2', text: 'Subir READMEs prolijos con capturas', done: true },
+        { id: 'ms_3', text: 'Diseñar landing minimalista en negro', done: false },
+        { id: 'ms_4', text: 'Publicar dominio y compartir link', done: false },
+      ],
+    },
+    {
+      id: 'proj_2',
+      name: 'Preparación torneo BJJ No-Gi',
+      tag: 'MMA / Lucha',
+      targetDate: offsetDaysISO(35),
+      milestones: [
+        { id: 'ms_5', text: 'Definir gameplan de derribo y pase', done: true },
+        { id: 'ms_6', text: 'Completar 4 semanas de sparring específico', done: false },
+        { id: 'ms_7', text: 'Ajustar peso objetivo con MacroFactor', done: false },
+      ],
+    },
+  ];
+}
+
+export function createInitialRadarEvents() {
+  return [
+    {
+      id: 'ev_1',
+      title: 'UFC Main Card',
+      date: offsetDaysISO(4),
+      time: '22:00',
+      category: 'deporte',
+      notes: 'Ver peleas estelares y anotar detalles de grappling.',
+    },
+    {
+      id: 'ev_2',
+      title: 'Escapada de fin de semana',
+      date: offsetDaysISO(15),
+      time: '09:00',
+      category: 'viaje',
+      notes: 'Armar mochila la noche anterior.',
+    },
+  ];
+}

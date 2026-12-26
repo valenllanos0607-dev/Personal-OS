@@ -8,6 +8,7 @@ import {
   Download,
   Flame,
   FolderOpen,
+  Moon,
   Sparkles,
   Timer,
   Trash2,
@@ -33,6 +34,7 @@ export default function WeeklyReviewModal({
   finance,
   habits,
   trainingLogs,
+  nightJournal = {},
   obsidianConnected = false,
   obsidianFolders = [],
   onSaveToObsidian,
@@ -56,8 +58,9 @@ export default function WeeklyReviewModal({
         finance,
         habits,
         trainingLogs,
+        nightJournal,
       }),
-    [workPulse, nowMs, finance, habits, trainingLogs]
+    [workPulse, nowMs, finance, habits, trainingLogs, nightJournal]
   );
 
   const folderOptions = useMemo(() => {
@@ -303,6 +306,52 @@ export default function WeeklyReviewModal({
               </p>
             </div>
           </div>
+
+          {/* Night Journal ("Cierre del día") Automatic Weekly Summary */}
+          {metrics.nightClosures.length > 0 && (
+            <div className="rounded-2xl border border-[#1C1C24] bg-[#08080A] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+                  <Moon className="h-3.5 w-3.5 text-indigo-400" />
+                  Cierres del día de la semana ({metrics.nightClosures.length})
+                </span>
+                <span className="text-[11px] text-zinc-500">
+                  De tu bitácora nocturna
+                </span>
+              </div>
+
+              <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                {metrics.nightClosures.map((entry) => (
+                  <div
+                    key={entry.date}
+                    className="rounded-xl border border-[#17171D] bg-[#0C0C0E] px-3 py-2 text-xs space-y-0.5"
+                  >
+                    <p className="mono-num text-[11px] font-medium text-zinc-400">
+                      {formatShortDate(entry.date)}
+                    </p>
+                    {entry.good?.trim() && (
+                      <p className="text-zinc-200">
+                        <span className="text-zinc-500">Bueno:</span>{' '}
+                        {entry.good}
+                      </p>
+                    )}
+                    {entry.learning?.trim() && (
+                      <p className="text-zinc-300">
+                        <span className="text-zinc-500">Aprendizaje:</span>{' '}
+                        {entry.learning}
+                      </p>
+                    )}
+                    {entry.tomorrowFocus?.trim() && (
+                      <p className="text-zinc-300">
+                        <span className="text-zinc-500">Foco:</span>{' '}
+                        {entry.tomorrowFocus}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* 2 Brief Reflection Prompts */}
           <div className="space-y-3.5">

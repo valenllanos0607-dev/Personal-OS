@@ -1,12 +1,16 @@
 import HabitsModule from './HabitsModule.jsx';
 import PlanningModule from './PlanningModule.jsx';
 import ExamsSection from './ExamsSection.jsx';
+import ProjectsSection from './ProjectsSection.jsx';
+import RadarSection from './RadarSection.jsx';
 import { getSortedActiveExams } from '../utils/exams.js';
+import { getSortedUpcomingEvents } from '../utils/calendarBridge.js';
 import { getTodayISO } from '../utils/storage.js';
 
 const FOCUS_TABS = [
   { id: 'habitos', label: 'Hábitos' },
   { id: 'matriz', label: 'Matriz' },
+  { id: 'proyectos', label: 'Proyectos' },
 ];
 
 export default function FocusModule({
@@ -18,6 +22,10 @@ export default function FocusModule({
   setPlanning,
   exams = [],
   setExams,
+  projects = [],
+  setProjects,
+  radarEvents = [],
+  setRadarEvents,
   workPulse,
   nowMs,
   onStartStudyExam,
@@ -30,6 +38,10 @@ export default function FocusModule({
     (t) => t.quadrant === 'do' && !t.done
   ).length;
   const activeExamsCount = getSortedActiveExams(exams).length;
+  const upcomingEventsCount = getSortedUpcomingEvents(radarEvents, todayISO).length;
+  const safeSubTab = FOCUS_TABS.some((t) => t.id === subTab)
+    ? subTab
+    : 'habitos';
 
   return (
     <div className="space-y-5">
@@ -49,7 +61,14 @@ export default function FocusModule({
             <>
               {' '}
               · <span className="mono-num text-zinc-300">{activeExamsCount}</span>{' '}
-              {activeExamsCount === 1 ? 'examen próximo' : 'exámenes próximos'}
+              {activeExamsCount === 1 ? 'examen' : 'exámenes'}
+            </>
+          )}
+          {upcomingEventsCount > 0 && (
+            <>
+              {' '}
+              · <span className="mono-num text-zinc-300">{upcomingEventsCount}</span>{' '}
+              en radar
             </>
           )}
         </p>
@@ -64,11 +83,11 @@ export default function FocusModule({
         onStartStudyExam={onStartStudyExam}
       />
 
-      {/* Minimalist Underlined Sub-Tabs */}
+      {/* Minimalist Underlined Sub-Tabs: Hábitos · Matriz · Proyectos */}
       <div className="border-b border-[#1C1C20]">
         <div className="flex items-center gap-6">
           {FOCUS_TABS.map((t) => {
-            const active = subTab === t.id;
+            const active = safeSubTab === t.id;
             return (
               <button
                 key={t.id}
@@ -91,11 +110,18 @@ export default function FocusModule({
       </div>
 
       {/* Sub-module Content */}
-      {subTab === 'habitos' ? (
+      {safeSubTab === 'habitos' && (
         <HabitsModule habits={habits} setHabits={setHabits} embedded />
-      ) : (
+      )}
+      {safeSubTab === 'matriz' && (
         <PlanningModule planning={planning} setPlanning={setPlanning} embedded />
       )}
+      {safeSubTab === 'proyectos' && (
+        <ProjectsSection projects={projects} setProjects={setProjects} />
+      )}
+
+      {/* Events Radar + Notion Calendar Bridge */}
+      <RadarSection events={radarEvents} setEvents={setRadarEvents} />
     </div>
   );
 }
