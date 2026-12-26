@@ -9,6 +9,25 @@ export const PAYMENT_METHOD_KINDS = [
   { id: 'otro', label: 'Otro' },
 ];
 
+export const ASSIGNED_CARD_TYPES = [
+  { id: 'debito', label: 'Débito' },
+  { id: 'credito', label: 'Crédito' },
+  { id: 'prepaga', label: 'Prepaga' },
+];
+
+export function formatAssignedCardLabel(card) {
+  if (!card) return '';
+  const typeLabel =
+    ASSIGNED_CARD_TYPES.find((t) => t.id === card.cardType)?.label || '';
+  const name = (card.label || '').trim() || typeLabel || 'Tarjeta';
+  const showType =
+    typeLabel && !name.toLowerCase().includes(typeLabel.toLowerCase());
+  const parts = [name];
+  if (showType) parts.push(typeLabel);
+  if (card.last4?.trim()) parts.push(`•${card.last4.trim()}`);
+  return parts.join(' · ');
+}
+
 export const WALLET_OPTIONS = [
   {
     id: 'mp',
@@ -16,6 +35,8 @@ export const WALLET_OPTIONS = [
     short: 'MP',
     kind: 'billetera',
     detail: '',
+    hasCard: false,
+    cards: [],
     badgeClass: 'border-sky-500/25 bg-sky-500/10 text-sky-300',
   },
   {
@@ -24,6 +45,8 @@ export const WALLET_OPTIONS = [
     short: 'Naranja X',
     kind: 'billetera',
     detail: '',
+    hasCard: false,
+    cards: [],
     badgeClass: 'border-orange-500/25 bg-orange-500/10 text-orange-300',
   },
   {
@@ -32,6 +55,8 @@ export const WALLET_OPTIONS = [
     short: 'Tarjeta',
     kind: 'tarjeta',
     detail: '',
+    hasCard: true,
+    cards: [],
     badgeClass: 'border-violet-500/25 bg-violet-500/10 text-violet-300',
   },
   {
@@ -40,6 +65,8 @@ export const WALLET_OPTIONS = [
     short: 'Banco',
     kind: 'cuenta',
     detail: '',
+    hasCard: false,
+    cards: [],
     badgeClass: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
   },
   {
@@ -48,6 +75,8 @@ export const WALLET_OPTIONS = [
     short: 'Efectivo',
     kind: 'efectivo',
     detail: '',
+    hasCard: false,
+    cards: [],
     badgeClass: 'border-zinc-600/40 bg-zinc-700/25 text-zinc-300',
   },
   {
@@ -56,6 +85,8 @@ export const WALLET_OPTIONS = [
     short: 'Otro',
     kind: 'otro',
     detail: '',
+    hasCard: false,
+    cards: [],
     badgeClass: 'border-zinc-700 bg-zinc-800/50 text-zinc-400',
   },
 ];
