@@ -33,6 +33,7 @@ export default function HomeModule({
   habits,
   onToggleHabitToday,
   trainingLogs,
+  activityOptions = ACTIVITY_OPTIONS,
   finance,
   planning,
   onNavigate,
@@ -80,7 +81,7 @@ export default function HomeModule({
     .sort((a, b) => b.date.localeCompare(a.date))[0];
 
   const todayActivities = (todayTraining?.activities || [])
-    .map((id) => ACTIVITY_OPTIONS.find((opt) => opt.id === id)?.label)
+    .map((id) => activityOptions.find((opt) => opt.id === id)?.label)
     .filter(Boolean);
 
   // Live connected summary: Finance & Planning

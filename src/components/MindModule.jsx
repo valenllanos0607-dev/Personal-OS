@@ -18,7 +18,11 @@ import { createId, getTodayISO } from '../utils/storage.js';
 const CANVAS_W = 900;
 const CANVAS_H = 460;
 
-export default function MindModule({ nodes, setNodes }) {
+export default function MindModule({
+  nodes,
+  setNodes,
+  categories = MIND_CATEGORIES,
+}) {
   const [view, setView] = useState('graph'); // 'graph' | 'list'
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -332,9 +336,12 @@ export default function MindModule({ nodes, setNodes }) {
     return seen.size;
   }, [nodes, nodesById]);
 
+  const defaultCat = Object.values(categories)[0] || MIND_CATEGORIES.facultad;
+  const getCat = (id) => categories[id] || defaultCat;
+
   const renderDetailPanel = () => {
     if (!selectedNode) return null;
-    const cat = MIND_CATEGORIES[selectedNode.category] || MIND_CATEGORIES.facultad;
+    const cat = getCat(selectedNode.category);
     const connectedNodes = (selectedNode.links || [])
       .map((id) => nodesById.get(id))
       .filter(Boolean);
@@ -356,7 +363,7 @@ export default function MindModule({ nodes, setNodes }) {
               onChange={(e) => updateSelectedNode({ category: e.target.value })}
               className="rounded-lg border border-[#22222A] bg-[#121216] px-2 py-0.5 text-[11px] text-zinc-400 outline-none cursor-pointer"
             >
-              {Object.values(MIND_CATEGORIES).map((c) => (
+              {Object.values(categories).map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.label}
                 </option>
@@ -452,8 +459,7 @@ export default function MindModule({ nodes, setNodes }) {
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {connectedNodes.map((cn) => {
-                  const cMeta =
-                    MIND_CATEGORIES[cn.category] || MIND_CATEGORIES.facultad;
+                  const cMeta = getCat(cn.category);
                   return (
                     <button
                       key={cn.id}
@@ -474,8 +480,7 @@ export default function MindModule({ nodes, setNodes }) {
             <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
               {otherNodes.map((other) => {
                 const linked = (selectedNode.links || []).includes(other.id);
-                const oMeta =
-                  MIND_CATEGORIES[other.category] || MIND_CATEGORIES.facultad;
+                const oMeta = getCat(other.category);
                 return (
                   <button
                     key={other.id}
@@ -573,7 +578,7 @@ export default function MindModule({ nodes, setNodes }) {
         >
           Todas
         </button>
-        {Object.values(MIND_CATEGORIES).map((cat) => (
+        {Object.values(categories).map((cat) => (
           <button
             key={cat.id}
             type="button"
@@ -680,8 +685,7 @@ export default function MindModule({ nodes, setNodes }) {
 
                 {/* Nodes */}
                 {visibleNodes.map((node) => {
-                  const cat =
-                    MIND_CATEGORIES[node.category] || MIND_CATEGORIES.facultad;
+                  const cat = getCat(node.category);
                   const degree = (node.links || []).filter((l) =>
                     visibleIdSet.has(l)
                   ).length;
@@ -801,8 +805,7 @@ export default function MindModule({ nodes, setNodes }) {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {visibleNodes.map((node) => {
-                  const cat =
-                    MIND_CATEGORIES[node.category] || MIND_CATEGORIES.facultad;
+                  const cat = getCat(node.category);
                   const st =
                     MIND_STATUSES[node.status] || MIND_STATUSES.in_progress;
                   const active = selectedId === node.id;
@@ -923,7 +926,7 @@ export default function MindModule({ nodes, setNodes }) {
                     }
                     className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
                   >
-                    {Object.values(MIND_CATEGORIES).map((c) => (
+                    {Object.values(categories).map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.label}
                       </option>
@@ -975,9 +978,7 @@ export default function MindModule({ nodes, setNodes }) {
                   <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 rounded-xl border border-[#1C1C22] bg-[#060608]">
                     {nodes.map((existing) => {
                       const selected = form.links.includes(existing.id);
-                      const eMeta =
-                        MIND_CATEGORIES[existing.category] ||
-                        MIND_CATEGORIES.facultad;
+                      const eMeta = getCat(existing.category);
                       return (
                         <button
                           key={existing.id}

@@ -2,6 +2,7 @@ import {
   Activity,
   Brain,
   LayoutGrid,
+  Settings,
   Target,
   Timer,
   Wallet,
@@ -27,6 +28,8 @@ export default function Navigation({
   timerRunning,
   timerRemaining,
 }) {
+  const isSettingsActive = activeTab === 'ajustes';
+
   return (
     <>
       {/* Desktop minimalist fixed sidebar (220px) */}
@@ -76,8 +79,8 @@ export default function Navigation({
           </nav>
         </div>
 
-        {/* Live Deep Work status pill in sidebar if active */}
-        <div className="space-y-2.5 px-1">
+        {/* Bottom sidebar: Live Deep Work + Ajustes */}
+        <div className="space-y-2 px-0.5">
           {timerRunning && (
             <button
               type="button"
@@ -93,11 +96,72 @@ export default function Navigation({
               </span>
             </button>
           )}
-          <div className="px-2 pt-1 text-[11px] text-zinc-600">
+
+          <button
+            type="button"
+            onClick={() => onSelectTab('ajustes')}
+            className={`w-full flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors cursor-pointer ${
+              isSettingsActive
+                ? 'bg-[#141418] text-white font-medium border border-[#24242A]'
+                : 'text-zinc-400 hover:text-zinc-200 hover:bg-[#0C0C0E] border border-transparent'
+            }`}
+          >
+            <Settings
+              className={`h-[18px] w-[18px] shrink-0 ${
+                isSettingsActive ? 'text-white' : 'text-zinc-500'
+              }`}
+              strokeWidth={isSettingsActive ? 2 : 1.75}
+            />
+            <span>Ajustes</span>
+          </button>
+
+          <div className="px-2.5 pt-1 text-[11px] text-zinc-600">
             Guardado local automático
           </div>
         </div>
       </aside>
+
+      {/* Mobile Compact Top Bar (Brand + Discreet Ajustes button) */}
+      <div className="md:hidden sticky top-0 z-30 flex items-center justify-between border-b border-[#141418] bg-[#000000]/90 px-4 py-2.5 backdrop-blur-xl">
+        <button
+          type="button"
+          onClick={() => onSelectTab('home')}
+          className="flex items-center gap-2"
+        >
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-black font-semibold text-xs">
+            P
+          </div>
+          <span className="text-sm font-medium text-zinc-100">Personal OS</span>
+        </button>
+
+        <div className="flex items-center gap-2">
+          {timerRunning && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('home')}
+              className="mono-num flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300"
+            >
+              <Timer className="h-3 w-3 animate-pulse" />
+              {formatTimerShort(timerRemaining)}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() =>
+              onSelectTab(isSettingsActive ? 'home' : 'ajustes')
+            }
+            aria-label="Abrir ajustes"
+            className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors ${
+              isSettingsActive
+                ? 'border-white/40 bg-white text-black font-medium'
+                : 'border-[#1E1E24] bg-[#0C0C0E] text-zinc-300'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span>Ajustes</span>
+          </button>
+        </div>
+      </div>
 
       {/* Mobile Bottom Navigation Bar (5 tabs) */}
       <nav

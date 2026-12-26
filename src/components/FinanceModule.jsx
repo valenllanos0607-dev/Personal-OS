@@ -1,19 +1,12 @@
 import { useMemo, useState } from 'react';
 import {
-  Car,
   Check,
-  Coffee,
   CreditCard,
   DollarSign,
-  HeartPulse,
-  Home,
-  Laptop,
   Pencil,
   PiggyBank,
   Plus,
   Repeat,
-  ShoppingCart,
-  Sparkles,
   Tag,
   Trash2,
   X,
@@ -28,6 +21,7 @@ import {
   YAxis,
 } from 'recharts';
 import { FINANCE_CATEGORIES } from '../data/initialData.js';
+import { FINANCE_ICONS_MAP } from './SettingsModule.jsx';
 import {
   capitalizeFirst,
   createId,
@@ -38,20 +32,13 @@ import {
   getTodayISO,
 } from '../utils/storage.js';
 
-const CATEGORY_ICONS = {
-  ShoppingCart,
-  Coffee,
-  Car,
-  HeartPulse,
-  Home,
-  Sparkles,
-  Laptop,
-  Tag,
-};
-
-function CategoryIcon({ categoryId, className = 'h-4 w-4' }) {
-  const cat = FINANCE_CATEGORIES[categoryId] || FINANCE_CATEGORIES.otros;
-  const Icon = CATEGORY_ICONS[cat.icon] || Tag;
+function CategoryIcon({ categoryId, categories, className = 'h-4 w-4' }) {
+  const cat =
+    categories[categoryId] ||
+    categories.otros ||
+    Object.values(categories)[0] ||
+    FINANCE_CATEGORIES.otros;
+  const Icon = FINANCE_ICONS_MAP[cat.icon] || Tag;
   return (
     <div
       className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${cat.accentBg} ${cat.accentText}`}
@@ -114,7 +101,11 @@ const SUB_TABS = [
   { id: 'ahorros', label: 'Ahorros e inversiones' },
 ];
 
-export default function FinanceModule({ finance, setFinance }) {
+export default function FinanceModule({
+  finance,
+  setFinance,
+  categories = FINANCE_CATEGORIES,
+}) {
   const [subTab, setSubTab] = useState('movimientos');
   const [editingRate, setEditingRate] = useState(false);
   const [rateDraft, setRateDraft] = useState(String(finance.usdRate));
@@ -797,7 +788,7 @@ export default function FinanceModule({ finance, setFinance }) {
             >
               Todos
             </button>
-            {Object.values(FINANCE_CATEGORIES).map((cat) => (
+            {Object.values(categories).map((cat) => (
               <button
                 key={cat.id}
                 type="button"
@@ -834,7 +825,9 @@ export default function FinanceModule({ finance, setFinance }) {
                   <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
                     {group.items.map((tx) => {
                       const cat =
-                        FINANCE_CATEGORIES[tx.category] ||
+                        categories[tx.category] ||
+                        categories.otros ||
+                        Object.values(categories)[0] ||
                         FINANCE_CATEGORIES.otros;
                       return (
                         <div
@@ -842,7 +835,10 @@ export default function FinanceModule({ finance, setFinance }) {
                           className="group flex items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[#111115]"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            <CategoryIcon categoryId={tx.category} />
+                            <CategoryIcon
+                              categoryId={tx.category}
+                              categories={categories}
+                            />
                             <div className="min-w-0">
                               <p className="truncate text-sm font-medium text-zinc-100">
                                 {tx.description}
@@ -1472,7 +1468,7 @@ export default function FinanceModule({ finance, setFinance }) {
                     }
                     className="w-full rounded-xl border border-[#222228] bg-[#050507] px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
                   >
-                    {Object.values(FINANCE_CATEGORIES).map((c) => (
+                    {Object.values(categories).map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.label}
                       </option>

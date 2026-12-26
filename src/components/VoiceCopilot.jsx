@@ -38,7 +38,11 @@ const MODULE_META = {
 const EXAMPLE_PHRASE =
   'gasté 15 mil en súper y mañana tengo parcial y hoy pesé 77,4 kg y entrené gym';
 
-export default function VoiceCopilot({ onConfirmItems }) {
+export default function VoiceCopilot({
+  onConfirmItems,
+  financeCategories = FINANCE_CATEGORIES,
+  activityOptions = ACTIVITY_OPTIONS,
+}) {
   const [open, setOpen] = useState(false);
   const [inputText, setInputText] = useState('');
   const [listening, setListening] = useState(false);
@@ -407,7 +411,7 @@ export default function VoiceCopilot({ onConfirmItems }) {
                               }
                               className="sm:col-span-1 rounded-xl border border-[#1E1E24] bg-[#0E0E12] px-2 py-2 text-xs text-zinc-200 outline-none"
                             >
-                              {Object.values(FINANCE_CATEGORIES).map((cat) => (
+                              {Object.values(financeCategories).map((cat) => (
                                 <option key={cat.id} value={cat.id}>
                                   {cat.label}
                                 </option>
@@ -487,7 +491,7 @@ export default function VoiceCopilot({ onConfirmItems }) {
                             </div>
 
                             <div className="flex flex-wrap gap-1.5">
-                              {ACTIVITY_OPTIONS.map((opt) => {
+                              {activityOptions.map((opt) => {
                                 const selected = (
                                   card.activities || []
                                 ).includes(opt.id);

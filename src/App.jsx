@@ -5,8 +5,12 @@ import FinanceModule from './components/FinanceModule.jsx';
 import FocusModule from './components/FocusModule.jsx';
 import TrainingModule from './components/TrainingModule.jsx';
 import MindModule from './components/MindModule.jsx';
+import SettingsModule from './components/SettingsModule.jsx';
 import VoiceCopilot from './components/VoiceCopilot.jsx';
 import {
+  ACTIVITY_OPTIONS,
+  FINANCE_CATEGORIES,
+  MIND_CATEGORIES,
   createInitialFinance,
   createInitialHabits,
   createInitialHome,
@@ -16,7 +20,14 @@ import {
 } from './data/initialData.js';
 import { createId, getTodayISO, useLocalStorage } from './utils/storage.js';
 
-const VALID_TABS = new Set(['home', 'finanzas', 'foco', 'entreno', 'mente']);
+const VALID_TABS = new Set([
+  'home',
+  'finanzas',
+  'foco',
+  'entreno',
+  'mente',
+  'ajustes',
+]);
 
 export default function App() {
   const [storedTab, setStoredTab] = useLocalStorage('pos_active_tab_v1', 'home');
@@ -40,6 +51,7 @@ export default function App() {
     }
   }, [storedTab, setStoredTab, setFocusSubTab]);
 
+  // Persistent domain states
   const [finance, setFinance] = useLocalStorage(
     'pos_finance_v1',
     createInitialFinance
@@ -62,6 +74,20 @@ export default function App() {
     createInitialMind
   );
 
+  // Persistent customizable taxonomies (managed from Ajustes)
+  const [financeCategories, setFinanceCategories] = useLocalStorage(
+    'pos_finance_categories_v1',
+    () => FINANCE_CATEGORIES
+  );
+  const [activityOptions, setActivityOptions] = useLocalStorage(
+    'pos_training_activities_v1',
+    () => ACTIVITY_OPTIONS
+  );
+  const [mindCategories, setMindCategories] = useLocalStorage(
+    'pos_mind_categories_v1',
+    () => MIND_CATEGORIES
+  );
+
   // Persistent Deep Work Timer (stays running across tab changes)
   const [timer, setTimer] = useState({
     durationMinutes: 45,
@@ -71,6 +97,70 @@ export default function App() {
   });
 
   const [toast, setToast] = useState(null);
+  const [incomingSharedFile, setIncomingSharedFile] = useState(null);
+
+  // Pick up files shared via PWA Web Share Target (Service Worker Cache) or Launch Queue
+  useEffect(() => {
+    let cancelled = false;
+
+    async function checkSharedFile() {
+      try {
+        if (typeof caches !== 'undefined') {
+          const cache = await caches.open('personal-os-share-target-v1');
+          const sharedResp = await cache.match('/Personal-OS/__shared_file__');
+          if (sharedResp && !cancelled) {
+            const blob = await sharedResp.blob();
+            const encodedName = sharedResp.headers.get('X-Shared-Filename');
+            const filename = encodedName
+              ? decodeURIComponent(encodedName)
+              : 'macrofactor-export.xlsx';
+            const sharedFile = new File([blob], filename, {
+              type: blob.type || 'application/octet-stream',
+            });
+            await cache.delete('/Personal-OS/__shared_file__');
+            setIncomingSharedFile(sharedFile);
+            setStoredTab('entreno');
+            setToast(`Archivo "${filename}" recibido. Sincronizando...`);
+          }
+        }
+      } catch {
+        // Ignore cache access issues in restricted contexts
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('shared')) {
+        params.delete('shared');
+        const nextUrl =
+          window.location.pathname +
+          (params.toString() ? `?${params.toString()}` : '') +
+          window.location.hash;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+
+    checkSharedFile();
+
+    if (typeof window !== 'undefined' && 'launchQueue' in window) {
+      window.launchQueue.setConsumer(async (launchParams) => {
+        if (!launchParams.files?.length) return;
+        try {
+          const fileHandle = launchParams.files[0];
+          const file = await fileHandle.getFile();
+          if (!cancelled && file) {
+            setIncomingSharedFile(file);
+            setStoredTab('entreno');
+            setToast(`Archivo "${file.name}" abierto. Sincronizando...`);
+          }
+        } catch {
+          // ignore
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [setStoredTab]);
 
   useEffect(() => {
     if (!timer.isRunning || !timer.endsAt) return;
@@ -168,6 +258,51 @@ export default function App() {
         };
       })
     );
+  };
+
+  // Full backup & reset handlers for Settings
+  const handleExportFullBackup = () => ({
+    app: 'Personal OS',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    data: {
+      finance,
+      home,
+      habits,
+      planning,
+      trainingLogs,
+      mindNodes,
+      financeCategories,
+      activityOptions,
+      mindCategories,
+    },
+  });
+
+  const handleRestoreFullBackup = (payload) => {
+    const d = payload?.data;
+    if (!d || typeof d !== 'object') return false;
+    if (d.finance) setFinance(d.finance);
+    if (d.home) setHome(d.home);
+    if (Array.isArray(d.habits)) setHabits(d.habits);
+    if (Array.isArray(d.planning)) setPlanning(d.planning);
+    if (d.trainingLogs) setTrainingLogs(d.trainingLogs);
+    if (Array.isArray(d.mindNodes)) setMindNodes(d.mindNodes);
+    if (d.financeCategories) setFinanceCategories(d.financeCategories);
+    if (Array.isArray(d.activityOptions)) setActivityOptions(d.activityOptions);
+    if (d.mindCategories) setMindCategories(d.mindCategories);
+    return true;
+  };
+
+  const handleResetAllData = () => {
+    setFinance(createInitialFinance());
+    setHome(createInitialHome());
+    setHabits(createInitialHabits());
+    setPlanning(createInitialPlanning());
+    setTrainingLogs(createInitialTraining());
+    setMindNodes(createInitialMind());
+    setFinanceCategories(FINANCE_CATEGORIES);
+    setActivityOptions(ACTIVITY_OPTIONS);
+    setMindCategories(MIND_CATEGORIES);
   };
 
   // Voice Copilot confirmation router
@@ -285,6 +420,7 @@ export default function App() {
               habits={habits}
               onToggleHabitToday={handleToggleHabitToday}
               trainingLogs={trainingLogs}
+              activityOptions={activityOptions}
               finance={finance}
               planning={planning}
               onNavigate={handleNavigate}
@@ -292,7 +428,11 @@ export default function App() {
           )}
 
           {activeTab === 'finanzas' && (
-            <FinanceModule finance={finance} setFinance={setFinance} />
+            <FinanceModule
+              finance={finance}
+              setFinance={setFinance}
+              categories={financeCategories}
+            />
           )}
 
           {activeTab === 'foco' && (
@@ -310,11 +450,36 @@ export default function App() {
             <TrainingModule
               trainingLogs={trainingLogs}
               setTrainingLogs={setTrainingLogs}
+              activityOptions={activityOptions}
+              incomingSharedFile={incomingSharedFile}
+              onConsumeSharedFile={() => setIncomingSharedFile(null)}
             />
           )}
 
           {activeTab === 'mente' && (
-            <MindModule nodes={mindNodes} setNodes={setMindNodes} />
+            <MindModule
+              nodes={mindNodes}
+              setNodes={setMindNodes}
+              categories={mindCategories}
+            />
+          )}
+
+          {activeTab === 'ajustes' && (
+            <SettingsModule
+              finance={finance}
+              setFinance={setFinance}
+              financeCategories={financeCategories}
+              setFinanceCategories={setFinanceCategories}
+              activityOptions={activityOptions}
+              setActivityOptions={setActivityOptions}
+              trainingLogs={trainingLogs}
+              setTrainingLogs={setTrainingLogs}
+              mindCategories={mindCategories}
+              setMindCategories={setMindCategories}
+              onExportFullBackup={handleExportFullBackup}
+              onRestoreFullBackup={handleRestoreFullBackup}
+              onResetAllData={handleResetAllData}
+            />
           )}
         </div>
       </main>
@@ -327,7 +492,11 @@ export default function App() {
       )}
 
       {/* Voice Copilot Floating Button & Sheet */}
-      <VoiceCopilot onConfirmItems={handleConfirmVoiceItems} />
+      <VoiceCopilot
+        onConfirmItems={handleConfirmVoiceItems}
+        financeCategories={financeCategories}
+        activityOptions={activityOptions}
+      />
     </div>
   );
 }

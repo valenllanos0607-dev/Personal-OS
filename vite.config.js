@@ -11,6 +11,9 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icon-192.png', 'icon-512.png'],
+      workbox: {
+        importScripts: ['share-target-sw.js'],
+      },
       manifest: {
         name: 'Personal OS',
         short_name: 'Personal OS',
@@ -40,6 +43,31 @@ export default defineConfig({
             purpose: 'maskable',
           },
         ],
+        share_target: {
+          action: '/Personal-OS/share-target',
+          method: 'POST',
+          enctype: 'multipart/form-data',
+          params: {
+            title: 'title',
+            text: 'text',
+            url: 'url',
+            files: [
+              {
+                name: 'file',
+                accept: [
+                  'text/csv',
+                  'text/comma-separated-values',
+                  'application/csv',
+                  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                  'application/vnd.ms-excel',
+                  '.csv',
+                  '.xlsx',
+                  '.xls',
+                ],
+              },
+            ],
+          },
+        },
       },
     }),
   ],

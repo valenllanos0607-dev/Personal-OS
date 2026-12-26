@@ -1,17 +1,17 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Download,
-  Dumbbell,
   FileSpreadsheet,
   Flame,
   Scale,
+  Share2,
   Sparkles,
   Upload,
-  Utensils,
 } from 'lucide-react';
 import {
   Area,
@@ -24,15 +24,18 @@ import {
 } from 'recharts';
 import { ACTIVITY_OPTIONS } from '../data/initialData.js';
 import {
-  buildSampleMacroFactorCSV,
-  buildSampleWorkoutsCSV,
   downloadFile,
   formatDateHeading,
   formatShortDate,
   getTodayISO,
-  parseMacroFactorCSV,
-  parseWorkoutsCSV,
 } from '../utils/storage.js';
+import {
+  buildSampleMacroFactorXLSX,
+  buildSampleWorkoutsXLSX,
+  mergeImportedIntoLogs,
+  parseSmartSpreadsheet,
+  parseUploadedFile,
+} from '../utils/macroFactorImporter.js';
 
 const RPE_SCALE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
@@ -77,7 +80,13 @@ function WeightTooltip({ active, payload }) {
   );
 }
 
-export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
+export default function TrainingModule({
+  trainingLogs,
+  setTrainingLogs,
+  activityOptions = ACTIVITY_OPTIONS,
+  incomingSharedFile = null,
+  onConsumeSharedFile,
+}) {
   const todayISO = getTodayISO();
   const [selectedDate, setSelectedDate] = useState(todayISO);
   const currentLog = trainingLogs[selectedDate] || {
@@ -95,10 +104,11 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
   );
   const [expandedDate, setExpandedDate] = useState(null);
 
-  const [nutritionStatus, setNutritionStatus] = useState(null);
-  const [workoutStatus, setWorkoutStatus] = useState(null);
-  const nutritionFileRef = useRef(null);
-  const workoutFileRef = useRef(null);
+  // Unified importer state
+  const [isDragging, setIsDragging] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [syncResult, setSyncResult] = useState(null);
+  const fileInputRef = useRef(null);
 
   const handleDateChange = (nextDate) => {
     setSelectedDate(nextDate);
@@ -171,66 +181,94 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
     }));
   };
 
-  // --- Data Center: Nutrition Import/Export ---
-  const applyNutritionCSV = (csvText, sourceLabel) => {
-    const { entries, error } = parseMacroFactorCSV(csvText);
-    if (error) {
-      setNutritionStatus({ type: 'error', message: error });
+  // --- Unified Smart Importer (XLSX + CSV, MacroFactor + MF Workouts) ---
+  const commitParsedResult = (parsed, filename, fromShare = false) => {
+    if (parsed.error) {
+      setSyncResult({
+        type: 'error',
+        filename,
+        message: parsed.error,
+      });
       return;
     }
 
+    let computedSummary = '';
     setTrainingLogs((prev) => {
-      const next = { ...prev };
-      for (const entry of entries) {
-        const existing = next[entry.date] || {
-          date: entry.date,
-          weight: null,
-          activities: [],
-          macrosHit: false,
-        };
-        next[entry.date] = {
-          ...existing,
-          weight: entry.weight !== null ? entry.weight : existing.weight,
-          calories: entry.calories ?? existing.calories,
-          protein: entry.protein ?? existing.protein,
-          carbs: entry.carbs ?? existing.carbs,
-          fat: entry.fat ?? existing.fat,
-          macrosHit:
-            entry.macrosHit !== undefined ? entry.macrosHit : existing.macrosHit,
-        };
-      }
-      return next;
+      const merged = mergeImportedIntoLogs(prev, parsed);
+      computedSummary = merged.summary;
+      return merged.nextLogs;
     });
 
-    const latestImported = [...entries]
-      .filter((e) => e.weight !== null)
-      .sort((a, b) => b.date.localeCompare(a.date))[0];
-    if (latestImported && latestImported.date === selectedDate) {
-      setWeightInput(String(latestImported.weight));
+    // Update visible weight input if selectedDate received a new weight
+    const updatedSelected = parsed.nutritionEntries?.find(
+      (e) => e.date === selectedDate && typeof e.weight === 'number'
+    );
+    if (updatedSelected) {
+      setWeightInput(String(updatedSelected.weight));
     }
 
-    setNutritionStatus({
+    // Fallback summary computation in case React batches updater asynchronously
+    const fallbackMerge = mergeImportedIntoLogs(trainingLogs, parsed);
+    setSyncResult({
       type: 'success',
-      message: `Se importaron ${entries.length} registros nutricionales desde ${sourceLabel}.`,
+      filename,
+      fromShare,
+      detectedSources: parsed.detectedSources,
+      sheetsUsed: parsed.sheetsUsed,
+      summary: computedSummary || fallbackMerge.summary,
     });
   };
 
-  const handleNutritionUpload = (e) => {
-    const file = e.target.files?.[0];
+  const processFile = async (file, fromShare = false) => {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => applyNutritionCSV(String(reader.result || ''), file.name);
-    reader.readAsText(file);
+    setIsImporting(true);
+    try {
+      const parsed = await parseUploadedFile(file);
+      commitParsedResult(parsed, file.name || 'archivo-compartido.xlsx', fromShare);
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  // Handle files arriving from Android PWA Web Share Target
+  useEffect(() => {
+    if (!incomingSharedFile) return;
+    processFile(incomingSharedFile, true);
+    onConsumeSharedFile?.();
+  }, [incomingSharedFile]);
+
+  const handleFileInputChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) processFile(file, false);
     e.target.value = '';
   };
 
-  const handleLoadSampleNutrition = () => {
-    applyNutritionCSV(
-      buildSampleMacroFactorCSV(),
-      'CSV nutrición de prueba (30 días)'
-    );
+  const handleDrop = (e) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) processFile(file, false);
   };
 
+  const handleTestSampleNutrition = () => {
+    const buffer = buildSampleMacroFactorXLSX();
+    const parsed = parseSmartSpreadsheet(
+      new Uint8Array(buffer),
+      'MacroFactor-Ejemplo-30d.xlsx'
+    );
+    commitParsedResult(parsed, 'MacroFactor-Ejemplo-30d.xlsx', false);
+  };
+
+  const handleTestSampleWorkouts = () => {
+    const buffer = buildSampleWorkoutsXLSX();
+    const parsed = parseSmartSpreadsheet(
+      new Uint8Array(buffer),
+      'MF-Workouts-Ejemplo.xlsx'
+    );
+    commitParsedResult(parsed, 'MF-Workouts-Ejemplo.xlsx', false);
+  };
+
+  // --- Export Helpers (Nutrition & Workouts) ---
   const handleExportNutritionCSV = () => {
     const rows = Object.values(trainingLogs)
       .filter(
@@ -285,59 +323,6 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
       `personal-os-nutricion-${todayISO}.json`,
       JSON.stringify(rows, null, 2),
       'application/json;charset=utf-8'
-    );
-  };
-
-  // --- Data Center: Workouts Import/Export ---
-  const applyWorkoutsCSV = (csvText, sourceLabel) => {
-    const { entries, error } = parseWorkoutsCSV(csvText);
-    if (error) {
-      setWorkoutStatus({ type: 'error', message: error });
-      return;
-    }
-
-    setTrainingLogs((prev) => {
-      const next = { ...prev };
-      for (const entry of entries) {
-        const existing = next[entry.date] || {
-          date: entry.date,
-          weight: null,
-          activities: [],
-          macrosHit: false,
-        };
-        const mergedActs = Array.from(
-          new Set([...(existing.activities || []), ...(entry.activities || [])])
-        );
-        next[entry.date] = {
-          ...existing,
-          activities: mergedActs,
-          durationMin: entry.durationMin ?? existing.durationMin ?? null,
-          rpe: entry.rpe ?? existing.rpe ?? null,
-          notes: entry.notes || existing.notes || '',
-        };
-      }
-      return next;
-    });
-
-    setWorkoutStatus({
-      type: 'success',
-      message: `Se importaron ${entries.length} sesiones físicas desde ${sourceLabel}.`,
-    });
-  };
-
-  const handleWorkoutsUpload = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => applyWorkoutsCSV(String(reader.result || ''), file.name);
-    reader.readAsText(file);
-    e.target.value = '';
-  };
-
-  const handleLoadSampleWorkouts = () => {
-    applyWorkoutsCSV(
-      buildSampleWorkoutsCSV(),
-      'CSV entreno de prueba (MacroFactor Workouts)'
     );
   };
 
@@ -416,7 +401,7 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
       const avg =
         windowSlice.reduce((s, r) => s + r.weight, 0) / windowSlice.length;
       const activitiesLabel = (item.activities || [])
-        .map((id) => ACTIVITY_OPTIONS.find((o) => o.id === id)?.label)
+        .map((id) => activityOptions.find((o) => o.id === id)?.label)
         .filter(Boolean)
         .join(' · ');
 
@@ -479,7 +464,7 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
           (l.notes && l.notes.trim())
       )
       .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, 10);
+      .slice(0, 12);
 
     return {
       chartData: data,
@@ -490,7 +475,7 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
       recentSessions: sessions,
       avgMacros7d: avgMacros,
     };
-  }, [trainingLogs]);
+  }, [trainingLogs, activityOptions]);
 
   return (
     <div className="space-y-5">
@@ -501,7 +486,7 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
             Entreno y nutrición
           </h1>
           <p className="text-sm text-zinc-500 mt-0.5">
-            Peso corporal, detalle de sesiones y centro de datos físicos
+            Peso corporal, detalle de sesiones y sincronización con MacroFactor
           </p>
         </div>
 
@@ -517,7 +502,6 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Weight + Macros */}
         <div className="lg:col-span-5 space-y-4">
-          {/* Weight Quick Input */}
           <div className="surface-card p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -575,7 +559,6 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
             </p>
           </div>
 
-          {/* Macros cumplidos + 7d average */}
           <div className="surface-card p-5 space-y-3.5">
             <div className="flex items-center justify-between gap-3">
               <div>
@@ -661,9 +644,8 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
             )}
           </div>
 
-          {/* 1-tap Activity Chips */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {ACTIVITY_OPTIONS.map((opt) => {
+            {activityOptions.map((opt) => {
               const selected = (currentLog.activities || []).includes(opt.id);
               return (
                 <button
@@ -683,12 +665,8 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
             })}
           </div>
 
-          {/* Specific Session Detail */}
           <div className="space-y-2">
-            <label
-              htmlFor="session-notes"
-              className="block text-xs text-zinc-400"
-            >
+            <label htmlFor="session-notes" className="block text-xs text-zinc-400">
               ¿Qué hiciste específicamente?
             </label>
             <textarea
@@ -701,7 +679,6 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
             />
           </div>
 
-          {/* Duration (min) + RPE 1-10 */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-12 items-end">
             <div className="sm:col-span-4 space-y-1.5">
               <label
@@ -763,6 +740,189 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
         </div>
       </section>
 
+      {/* Unified Smart Sync Card: MacroFactor / MF Workouts (.xlsx & .csv) */}
+      <section className="surface-card p-5 space-y-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-medium text-zinc-100">
+              Sincronizar MacroFactor / MF Workouts
+            </h2>
+            <p className="text-xs text-zinc-500 mt-0.5">
+              Importación inteligente de archivos .xlsx multi-hoja o .csv con
+              auto-detección y deduplicación por fecha
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-full border border-[#24242C] bg-[#121216] px-2.5 py-1 text-[11px] text-zinc-400">
+            <Share2 className="h-3 w-3 text-emerald-400" />
+            <span>Listo para compartir desde Android</span>
+          </span>
+        </div>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+          onChange={handleFileInputChange}
+          className="hidden"
+        />
+
+        {/* Drag & Drop / 1-Tap Dropzone */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => fileInputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              fileInputRef.current?.click();
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={handleDrop}
+          className={`flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed px-5 py-7 text-center transition-all cursor-pointer ${
+            isDragging
+              ? 'border-white bg-white/5 scale-[0.995]'
+              : 'border-[#282832] bg-[#070709] hover:border-zinc-500 hover:bg-[#0B0B0F]'
+          }`}
+        >
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#262630] bg-[#121216] text-zinc-200">
+            <Upload className="h-4.5 w-4.5" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-zinc-100">
+              {isImporting
+                ? 'Analizando hojas y columnas...'
+                : 'Arrastrá o tocá para elegir un archivo .xlsx o .csv'}
+            </p>
+            <p className="text-xs text-zinc-500">
+              Detecta automáticamente Nutrición y Peso (MacroFactor), Sesiones
+              (MF Workouts) o ambos en el mismo archivo
+            </p>
+          </div>
+        </div>
+
+        {/* Sync Feedback Banner */}
+        {syncResult && (
+          <div
+            className={`rounded-xl border px-4 py-3 space-y-1.5 ${
+              syncResult.type === 'success'
+                ? 'border-emerald-500/25 bg-emerald-500/10'
+                : 'border-rose-500/25 bg-rose-500/10'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium">
+                {syncResult.type === 'success' && (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                )}
+                <span
+                  className={
+                    syncResult.type === 'success'
+                      ? 'text-emerald-200'
+                      : 'text-rose-200'
+                  }
+                >
+                  {syncResult.type === 'success'
+                    ? syncResult.summary
+                    : syncResult.message}
+                </span>
+              </div>
+              {syncResult.detectedSources?.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {syncResult.detectedSources.map((src) => (
+                    <span
+                      key={src}
+                      className="rounded-full border border-emerald-400/25 bg-black/30 px-2 py-0.5 text-[10px] text-emerald-300"
+                    >
+                      {src}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            {syncResult.type === 'success' && (
+              <p className="text-[11px] text-emerald-300/75">
+                {syncResult.fromShare ? 'Recibido al compartir · ' : ''}
+                Archivo: <span className="mono-num">{syncResult.filename}</span>
+                {syncResult.sheetsUsed?.length > 0
+                  ? ` · Hojas: ${syncResult.sheetsUsed.join(', ')}`
+                  : ''}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Discreet Sample Test Buttons + Export Controls */}
+        <div className="flex flex-col gap-3 pt-2 border-t border-[#17171C] sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] text-zinc-500">
+              Probar con datos de ejemplo:
+            </span>
+            <button
+              type="button"
+              onClick={handleTestSampleNutrition}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#22222A] bg-[#101014] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white transition-colors cursor-pointer"
+            >
+              <Sparkles className="h-3 w-3 text-emerald-400" />
+              <span>Nutrición (.xlsx)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleTestSampleWorkouts}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#22222A] bg-[#101014] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white transition-colors cursor-pointer"
+            >
+              <Sparkles className="h-3 w-3 text-sky-400" />
+              <span>Workouts (.xlsx)</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-zinc-500 mr-0.5">Exportar:</span>
+            <button
+              type="button"
+              onClick={handleExportNutritionCSV}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#1E1E24] bg-[#08080A] px-2 py-1 text-zinc-400 hover:border-[#2C2C34] hover:text-white cursor-pointer"
+              title="Exportar historial nutricional en CSV"
+            >
+              <FileSpreadsheet className="h-3 w-3" />
+              <span>Nutrición CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportNutritionJSON}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#1E1E24] bg-[#08080A] px-2 py-1 text-zinc-400 hover:border-[#2C2C34] hover:text-white cursor-pointer"
+              title="Exportar historial nutricional en JSON"
+            >
+              <Download className="h-3 w-3" />
+              <span>JSON</span>
+            </button>
+            <span className="text-zinc-700 mx-0.5">·</span>
+            <button
+              type="button"
+              onClick={handleExportWorkoutsCSV}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#1E1E24] bg-[#08080A] px-2 py-1 text-zinc-400 hover:border-[#2C2C34] hover:text-white cursor-pointer"
+              title="Exportar sesiones físicas y notas en CSV"
+            >
+              <FileSpreadsheet className="h-3 w-3" />
+              <span>Entreno CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportWorkoutsJSON}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#1E1E24] bg-[#08080A] px-2 py-1 text-zinc-400 hover:border-[#2C2C34] hover:text-white cursor-pointer"
+              title="Exportar sesiones físicas y notas en JSON"
+            >
+              <Download className="h-3 w-3" />
+              <span>JSON</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Weight Trend Chart (Recharts) */}
       <section className="surface-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -789,7 +949,8 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
         <div className="h-[210px] w-full">
           {chartData.length === 0 ? (
             <div className="h-full flex items-center justify-center text-xs text-zinc-500">
-              Registrá tu peso o cargá un CSV de MacroFactor para ver la curva.
+              Registrá tu peso o sincronizá un export de MacroFactor para ver la
+              curva.
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
@@ -884,11 +1045,14 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
             {recentSessions.map((session) => {
               const isExpanded = expandedDate === session.date;
               const actObjects = (session.activities || [])
-                .map((id) => ACTIVITY_OPTIONS.find((o) => o.id === id))
+                .map((id) => activityOptions.find((o) => o.id === id))
                 .filter(Boolean);
 
               return (
-                <div key={session.date} className="transition-colors hover:bg-[#101014]">
+                <div
+                  key={session.date}
+                  className="transition-colors hover:bg-[#101014]"
+                >
                   <button
                     type="button"
                     onClick={() =>
@@ -981,178 +1145,6 @@ export default function TrainingModule({ trainingLogs, setTrainingLogs }) {
             })}
           </div>
         )}
-      </section>
-
-      {/* Centro de Datos: 2 Separated Blocks (Nutrition vs Workouts) */}
-      <section className="space-y-3">
-        <div className="px-0.5">
-          <h2 className="text-sm font-medium text-zinc-100">Centro de datos</h2>
-          <p className="text-xs text-zinc-500 mt-0.5">
-            Importación y exportación independiente para nutrición y entrenamientos
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* Block 1: Comida / Nutrición */}
-          <div className="surface-card p-5 flex flex-col justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400">
-                <Utensils className="h-4 w-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-medium text-zinc-100">
-                  Comida y nutrición
-                </h3>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  Compatible con CSV de MacroFactor (peso, calorías y macros P/C/G)
-                </p>
-              </div>
-            </div>
-
-            <input
-              ref={nutritionFileRef}
-              type="file"
-              accept=".csv,text/csv"
-              onChange={handleNutritionUpload}
-              className="hidden"
-            />
-
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => nutritionFileRef.current?.click()}
-                  className="flex items-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Importar CSV MacroFactor</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLoadSampleNutrition}
-                  className="flex items-center gap-1.5 rounded-xl border border-[#282832] bg-[#141418] px-3 py-2 text-xs text-zinc-200 hover:border-[#383844] hover:text-white cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Cargar CSV nutrición de prueba</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#18181E]">
-                <span className="text-[11px] text-zinc-500 mr-1">
-                  Exportar historial nutricional:
-                </span>
-                <button
-                  type="button"
-                  onClick={handleExportNutritionCSV}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#1E1E24] bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-[#2C2C34] hover:text-white cursor-pointer"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-zinc-400" />
-                  <span>CSV</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportNutritionJSON}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#1E1E24] bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-[#2C2C34] hover:text-white cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5 text-zinc-400" />
-                  <span>JSON</span>
-                </button>
-              </div>
-            </div>
-
-            {nutritionStatus && (
-              <div
-                className={`rounded-xl border px-3 py-2 text-xs ${
-                  nutritionStatus.type === 'success'
-                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                    : 'border-rose-500/25 bg-rose-500/10 text-rose-300'
-                }`}
-              >
-                {nutritionStatus.message}
-              </div>
-            )}
-          </div>
-
-          {/* Block 2: Ejercicio / Entreno */}
-          <div className="surface-card p-5 flex flex-col justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/10 text-sky-400">
-                <Dumbbell className="h-4 w-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-medium text-zinc-100">
-                  Ejercicio y entreno
-                </h3>
-                <p className="text-xs text-zinc-500 mt-0.5">
-                  Compatible con MacroFactor Workouts o CSV genérico de sesiones
-                </p>
-              </div>
-            </div>
-
-            <input
-              ref={workoutFileRef}
-              type="file"
-              accept=".csv,text/csv"
-              onChange={handleWorkoutsUpload}
-              className="hidden"
-            />
-
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => workoutFileRef.current?.click()}
-                  className="flex items-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Importar CSV entreno</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLoadSampleWorkouts}
-                  className="flex items-center gap-1.5 rounded-xl border border-[#282832] bg-[#141418] px-3 py-2 text-xs text-zinc-200 hover:border-[#383844] hover:text-white cursor-pointer"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-sky-400" />
-                  <span>Cargar CSV entreno de prueba</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#18181E]">
-                <span className="text-[11px] text-zinc-500 mr-1">
-                  Exportar sesiones y notas:
-                </span>
-                <button
-                  type="button"
-                  onClick={handleExportWorkoutsCSV}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#1E1E24] bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-[#2C2C34] hover:text-white cursor-pointer"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-zinc-400" />
-                  <span>CSV</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportWorkoutsJSON}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#1E1E24] bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-[#2C2C34] hover:text-white cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5 text-zinc-400" />
-                  <span>JSON</span>
-                </button>
-              </div>
-            </div>
-
-            {workoutStatus && (
-              <div
-                className={`rounded-xl border px-3 py-2 text-xs ${
-                  workoutStatus.type === 'success'
-                    ? 'border-sky-500/25 bg-sky-500/10 text-sky-300'
-                    : 'border-rose-500/25 bg-rose-500/10 text-rose-300'
-                }`}
-              >
-                {workoutStatus.message}
-              </div>
-            )}
-          </div>
-        </div>
       </section>
     </div>
   );
