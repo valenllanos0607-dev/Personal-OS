@@ -55,7 +55,7 @@ export const DEFAULT_TRAINING_TAXONOMY = [
   },
   {
     id: 'gym',
-    label: 'Gym / Preparación Física',
+    label: 'Gym / Físico',
     color: 'sky',
     chipClass: 'border-sky-500/40 bg-sky-500/12 text-sky-300',
     badgeClass: 'border-sky-500/25 bg-sky-500/10 text-sky-300',
@@ -69,7 +69,7 @@ export const DEFAULT_TRAINING_TAXONOMY = [
   },
   {
     id: 'recuperacion',
-    label: 'Recuperación / Descanso',
+    label: 'Recuperación',
     color: 'emerald',
     chipClass: 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300',
     badgeClass: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',

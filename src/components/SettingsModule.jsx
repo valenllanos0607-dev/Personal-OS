@@ -5,29 +5,38 @@ import {
   Brain,
   Car,
   Check,
+  CheckCircle2,
   Coffee,
   CreditCard,
   Download,
   Dumbbell,
+  Eye,
+  EyeOff,
+  FolderOpen,
   Gift,
   HeartPulse,
   Home,
   Laptop,
+  Loader2,
   Pencil,
   Plane,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShoppingCart,
   Smartphone,
   Sparkles,
   Tag,
   Trash2,
+  Unlink,
   Upload,
   Utensils,
   Wallet,
   X,
   Zap,
 } from 'lucide-react';
+import { formatTimeHHMM } from '../utils/marketData.js';
+import { supportsLocalFolderSync } from '../utils/obsidianSync.js';
 import {
   ACCENT_PALETTE,
   FINANCE_ICON_CHOICES,
@@ -69,13 +78,14 @@ export const FINANCE_ICONS_MAP = {
 const SETTINGS_TABS = [
   { id: 'entreno', label: 'Entreno y días', icon: Activity },
   { id: 'finanzas', label: 'Finanzas', icon: Wallet },
-  { id: 'mente', label: 'Mente', icon: Brain },
+  { id: 'mente', label: 'Mente / Obsidian', icon: Brain },
   { id: 'general', label: 'Backup y datos', icon: RotateCcw },
 ];
 
 const RPE_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 export default function SettingsModule({
+  initialSection = 'entreno',
   finance,
   setFinance,
   financeCategories,
@@ -86,12 +96,19 @@ export default function SettingsModule({
   setTrainingLogs,
   mindCategories,
   setMindCategories,
+  obsidianConfig,
+  setObsidianConfig,
+  obsidianState,
+  onSyncObsidianGitHub,
+  onPickLocalObsidianVault,
+  onDisconnectObsidian,
   onExportFullBackup,
   onRestoreFullBackup,
   onResetAllData,
 }) {
-  const [section, setSection] = useState('entreno');
+  const [section, setSection] = useState(initialSection);
   const [feedback, setFeedback] = useState(null);
+  const [showToken, setShowToken] = useState(false);
 
   // --- Training: 2-Level Hierarchy Editor ---
   const [newSubDrafts, setNewSubDrafts] = useState({});
@@ -1247,19 +1264,260 @@ export default function SettingsModule({
       )}
 
       {/* ======================================================= */}
-      {/* TAB 3: MENTE (Custom Knowledge Areas)                   */}
+      {/* TAB 3: MENTE / INTEGRACIÓN CON OBSIDIAN                 */}
       {/* ======================================================= */}
       {section === 'mente' && (
-        <section className="surface-card p-5 space-y-4">
-          <div>
-            <h2 className="text-sm font-medium text-zinc-100">
-              Categorías de la Red Neuronal (Mente)
-            </h2>
-            <p className="text-xs text-zinc-500 mt-0.5">
-              Personalizá las áreas de conocimiento y sus colores de nodo en el
-              grafo
-            </p>
-          </div>
+        <div className="space-y-5">
+          {/* Obsidian Integration Card */}
+          <section className="surface-card p-5 space-y-4">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+              <div>
+                <h2 className="text-lg text-white">Integración con Obsidian</h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Sincronización bidireccional real de archivos .md, YAML
+                  frontmatter y [[wikilinks]]
+                </p>
+              </div>
+
+              {obsidianState?.connected && (
+                <span className="inline-flex items-center gap-1.5 self-start rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>
+                    Conectado · {obsidianState.noteCount} notas
+                    {obsidianState.syncedAt
+                      ? ` · ${formatTimeHHMM(obsidianState.syncedAt)}`
+                      : ''}
+                  </span>
+                </span>
+              )}
+            </div>
+
+            {/* Mode Switcher */}
+            <div className="inline-flex items-center rounded-xl border border-[#1E1E26] bg-[#070709] p-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setObsidianConfig((p) => ({ ...p, mode: 'github' }))
+                }
+                className={`rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                  (obsidianConfig?.mode || 'github') === 'github'
+                    ? 'bg-[#1A1A22] text-white font-medium'
+                    : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                GitHub + Obsidian Git (PC y Celular)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setObsidianConfig((p) => ({ ...p, mode: 'local' }))
+                }
+                className={`rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                  obsidianConfig?.mode === 'local'
+                    ? 'bg-[#1A1A22] text-white font-medium'
+                    : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                Carpeta local (Solo PC)
+              </button>
+            </div>
+
+            {(obsidianConfig?.mode || 'github') === 'github' ? (
+              <div className="space-y-3.5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="sm:col-span-2 space-y-1">
+                    <label className="block text-xs text-zinc-400">
+                      Repositorio de tu Vault (usuario/repo)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej. valenllanos0607-dev/mi-vault-obsidian"
+                      value={obsidianConfig?.repo || ''}
+                      onChange={(e) =>
+                        setObsidianConfig((p) => ({
+                          ...p,
+                          repo: e.target.value,
+                        }))
+                      }
+                      className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs text-zinc-400">Rama</label>
+                    <input
+                      type="text"
+                      placeholder="main"
+                      value={obsidianConfig?.branch || 'main'}
+                      onChange={(e) =>
+                        setObsidianConfig((p) => ({
+                          ...p,
+                          branch: e.target.value,
+                        }))
+                      }
+                      className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label className="block text-xs text-zinc-400">
+                      GitHub Personal Access Token (PAT)
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showToken ? 'text' : 'password'}
+                        placeholder="github_pat_... (permiso Contents: Read & Write)"
+                        value={obsidianConfig?.token || ''}
+                        onChange={(e) =>
+                          setObsidianConfig((p) => ({
+                            ...p,
+                            token: e.target.value,
+                          }))
+                        }
+                        className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] pl-3 pr-9 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowToken((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                        aria-label="Mostrar u ocultar token"
+                      >
+                        {showToken ? (
+                          <EyeOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs text-zinc-400">
+                      Nombre del Vault local (para abrir con obsidian://)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej. Mi Segundo Cerebro"
+                      value={obsidianConfig?.vaultName || ''}
+                      onChange={(e) =>
+                        setObsidianConfig((p) => ({
+                          ...p,
+                          vaultName: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={obsidianState?.syncing}
+                    onClick={onSyncObsidianGitHub}
+                    className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-xs font-medium text-black hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {obsidianState?.syncing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    <span>Probar conexión / Sincronizar</span>
+                  </button>
+
+                  {obsidianState?.connected && (
+                    <button
+                      type="button"
+                      onClick={onDisconnectObsidian}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#24242C] bg-[#121216] px-3 py-2 text-xs text-zinc-400 hover:text-rose-300 cursor-pointer"
+                    >
+                      <Unlink className="h-3.5 w-3.5" />
+                      <span>Desconectar</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                <div className="space-y-1 max-w-sm">
+                  <label className="block text-xs text-zinc-400">
+                    Nombre del Vault local (para abrir con obsidian://)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Se completa solo al elegir carpeta"
+                    value={obsidianConfig?.vaultName || ''}
+                    onChange={(e) =>
+                      setObsidianConfig((p) => ({
+                        ...p,
+                        vaultName: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                  />
+                </div>
+
+                {supportsLocalFolderSync() ? (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={obsidianState?.syncing}
+                      onClick={onPickLocalObsidianVault}
+                      className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2 text-xs font-medium text-black hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      {obsidianState?.syncing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <FolderOpen className="h-3.5 w-3.5" />
+                      )}
+                      <span>Seleccionar carpeta del Vault (PC)</span>
+                    </button>
+
+                    {obsidianState?.connected && (
+                      <button
+                        type="button"
+                        onClick={onDisconnectObsidian}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#24242C] bg-[#121216] px-3 py-2 text-xs text-zinc-400 hover:text-rose-300 cursor-pointer"
+                      >
+                        <Unlink className="h-3.5 w-3.5" />
+                        <span>Desconectar</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-amber-300">
+                    Este navegador no permite acceso directo a carpetas locales.
+                    Usá el modo GitHub + Obsidian Git para sincronizar en PC y
+                    celular.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {obsidianState?.error && (
+              <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                {obsidianState.error}
+              </div>
+            )}
+            {obsidianState?.lastMessage && !obsidianState?.error && (
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+                {obsidianState.lastMessage}
+              </div>
+            )}
+          </section>
+
+          {/* Local fallback Mind Categories */}
+          <section className="surface-card p-5 space-y-4">
+            <div>
+              <h2 className="text-sm font-medium text-zinc-100">
+                Categorías locales (modo offline sin Vault)
+              </h2>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                Cuando conectás Obsidian, las categorías y colores se generan
+                automáticamente según tus carpetas raíz del Vault
+              </p>
+            </div>
 
           <div className="space-y-2">
             {mindCategoryList.map((cat) => {
@@ -1385,6 +1643,7 @@ export default function SettingsModule({
             </button>
           </form>
         </section>
+        </div>
       )}
 
       {/* ======================================================= */}

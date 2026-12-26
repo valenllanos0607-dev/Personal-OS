@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Navigation from './components/Navigation.jsx';
 import HomeModule from './components/HomeModule.jsx';
 import FinanceModule from './components/FinanceModule.jsx';
@@ -23,6 +23,20 @@ import {
   getDaySessions,
 } from './data/trainingTaxonomy.js';
 import {
+  buildObsidianGraph,
+  serializeObsidianNote,
+} from './utils/obsidianMarkdown.js';
+import {
+  DEFAULT_OBSIDIAN_CONFIG,
+  deleteNoteFromGitHub,
+  deleteNoteFromLocalVault,
+  pickAndReadLocalVault,
+  rereadLocalVault,
+  saveNoteToGitHub,
+  syncGitHubVault,
+  writeNoteToLocalVault,
+} from './utils/obsidianSync.js';
+import {
   createId,
   getTodayISO,
   toLocalISO,
@@ -44,6 +58,7 @@ export default function App() {
     'pos_focus_subtab_v1',
     'habitos'
   );
+  const [settingsSection, setSettingsSection] = useState('entreno');
 
   const activeTab = VALID_TABS.has(storedTab) ? storedTab : 'foco';
 
@@ -86,7 +101,7 @@ export default function App() {
     createInitialMind
   );
 
-  // Persistent customizable taxonomies (managed from Ajustes)
+  // Persistent customizable taxonomies
   const [financeCategories, setFinanceCategories] = useLocalStorage(
     'pos_finance_categories_v1',
     () => FINANCE_CATEGORIES
@@ -100,7 +115,279 @@ export default function App() {
     () => MIND_CATEGORIES
   );
 
-  // Live clock tick for WorkPulse (keeps ticking smoothly across all tabs)
+  // Obsidian integration persistent config, SHA file cache & dragged node positions
+  const [obsidianConfig, setObsidianConfig] = useLocalStorage(
+    'pos_obsidian_config_v1',
+    () => DEFAULT_OBSIDIAN_CONFIG
+  );
+  const [obsidianFiles, setObsidianFiles] = useLocalStorage(
+    'pos_obsidian_files_v1',
+    () => []
+  );
+  const [obsidianNodePositions, setObsidianNodePositions] = useLocalStorage(
+    'pos_obsidian_positions_v1',
+    () => ({})
+  );
+  const [obsidianMeta, setObsidianMeta] = useLocalStorage(
+    'pos_obsidian_meta_v1',
+    () => ({ connected: false, syncedAt: null })
+  );
+  const [obsidianSyncing, setObsidianSyncing] = useState(false);
+  const [obsidianError, setObsidianError] = useState('');
+  const [obsidianMessage, setObsidianMessage] = useState('');
+  const localDirHandleRef = useRef(null);
+
+  // Gentle migration: shorten legacy Training main labels so pills never truncate
+  useEffect(() => {
+    const needsShorten = trainingTaxonomy.some(
+      (c) =>
+        c.label === 'Gym / Preparación Física' ||
+        c.label === 'Recuperación / Descanso'
+    );
+    if (needsShorten) {
+      setTrainingTaxonomy((prev) =>
+        prev.map((c) => {
+          if (c.label === 'Gym / Preparación Física') {
+            return { ...c, label: 'Gym / Físico' };
+          }
+          if (c.label === 'Recuperación / Descanso') {
+            return { ...c, label: 'Recuperación' };
+          }
+          return c;
+        })
+      );
+    }
+  }, [trainingTaxonomy, setTrainingTaxonomy]);
+
+  // Derived Obsidian graph (nodes + folder-colored categories) when connected
+  const obsidianGraph = useMemo(() => {
+    if (!obsidianMeta?.connected) return null;
+    return buildObsidianGraph(obsidianFiles, obsidianNodePositions);
+  }, [obsidianMeta?.connected, obsidianFiles, obsidianNodePositions]);
+
+  // Auto-sync GitHub Vault on load if previously connected in GitHub mode
+  useEffect(() => {
+    if (
+      obsidianMeta?.connected &&
+      (obsidianConfig?.mode || 'github') === 'github' &&
+      obsidianConfig?.repo
+    ) {
+      handleSyncObsidianGitHub(true);
+    }
+  }, []);
+
+  const handleSyncObsidianGitHub = async (silent = false) => {
+    setObsidianSyncing(true);
+    setObsidianError('');
+    if (!silent) setObsidianMessage('');
+    try {
+      const res = await syncGitHubVault(obsidianConfig, obsidianFiles);
+      setObsidianFiles(res.files);
+      setObsidianMeta({ connected: true, syncedAt: res.syncedAt });
+      if (!silent) {
+        setObsidianMessage(
+          `Conectado a ${obsidianConfig.repo}: ${res.totalCount} notas .md sincronizadas (${res.fetchedCount} actualizadas, ${res.cachedCount} desde caché).`
+        );
+        setToast(`Obsidian sincronizado (${res.totalCount} notas).`);
+      }
+    } catch (err) {
+      setObsidianError(err?.message || 'No se pudo conectar con GitHub.');
+    } finally {
+      setObsidianSyncing(false);
+    }
+  };
+
+  const handlePickLocalObsidianVault = async () => {
+    setObsidianSyncing(true);
+    setObsidianError('');
+    setObsidianMessage('');
+    try {
+      const res = await pickAndReadLocalVault();
+      localDirHandleRef.current = res.dirHandle;
+      setObsidianConfig((prev) => ({
+        ...prev,
+        mode: 'local',
+        vaultName: prev.vaultName || res.vaultFolderName,
+      }));
+      setObsidianFiles(res.files);
+      setObsidianMeta({ connected: true, syncedAt: res.syncedAt });
+      setObsidianMessage(
+        `Carpeta "${res.vaultFolderName}" conectada (${res.files.length} notas .md).`
+      );
+      setToast(`Vault local "${res.vaultFolderName}" sincronizado.`);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        setObsidianError(
+          err?.message || 'No se pudo abrir la carpeta del Vault.'
+        );
+      }
+    } finally {
+      setObsidianSyncing(false);
+    }
+  };
+
+  const handleSyncObsidianActive = async () => {
+    if ((obsidianConfig?.mode || 'github') === 'local') {
+      if (localDirHandleRef.current) {
+        setObsidianSyncing(true);
+        setObsidianError('');
+        try {
+          const res = await rereadLocalVault(localDirHandleRef.current);
+          setObsidianFiles(res.files);
+          setObsidianMeta({ connected: true, syncedAt: res.syncedAt });
+          setToast(`Vault local actualizado (${res.files.length} notas).`);
+        } catch (err) {
+          setObsidianError(err?.message || 'No se pudo releer la carpeta local.');
+        } finally {
+          setObsidianSyncing(false);
+        }
+      } else {
+        await handlePickLocalObsidianVault();
+      }
+    } else {
+      await handleSyncObsidianGitHub(false);
+    }
+  };
+
+  const handleDisconnectObsidian = () => {
+    localDirHandleRef.current = null;
+    setObsidianMeta({ connected: false, syncedAt: null });
+    setObsidianFiles([]);
+    setObsidianError('');
+    setObsidianMessage('Vault desconectado. Volviste al modo local.');
+  };
+
+  const handleSaveObsidianNote = async ({
+    node,
+    status,
+    tags,
+    content,
+    linkedTitles,
+  }) => {
+    const markdown = serializeObsidianNote({
+      status,
+      tipo: node.tipo,
+      tags,
+      content,
+      linkedTitles,
+      existingFrontmatter: node.frontmatter || {},
+    });
+
+    let updatedSha = node.sha;
+
+    if ((obsidianConfig?.mode || 'github') === 'local') {
+      if (!localDirHandleRef.current) {
+        throw new Error(
+          'Re-seleccioná tu carpeta local del Vault en Ajustes → Mente / Obsidian para guardar cambios.'
+        );
+      }
+      const res = await writeNoteToLocalVault(
+        localDirHandleRef.current,
+        node.path,
+        markdown
+      );
+      updatedSha = res.sha;
+    } else {
+      const res = await saveNoteToGitHub(obsidianConfig, {
+        path: node.path,
+        content: markdown,
+        sha: node.sha,
+        message: `Personal OS: actualizar ${node.title}`,
+      });
+      updatedSha = res.sha;
+    }
+
+    setObsidianFiles((prev) =>
+      prev.map((f) =>
+        f.path === node.path
+          ? { ...f, content: markdown, sha: updatedSha }
+          : f
+      )
+    );
+    setObsidianMeta((prev) => ({
+      ...prev,
+      syncedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleCreateObsidianNote = async ({
+    title,
+    folder,
+    status,
+    tags,
+    content,
+    linkedTitles,
+  }) => {
+    const relativePath = folder ? `${folder}/${title}.md` : `${title}.md`;
+    const markdown = serializeObsidianNote({
+      status,
+      tags,
+      content,
+      linkedTitles,
+    });
+
+    let savedSha = null;
+    if ((obsidianConfig?.mode || 'github') === 'local') {
+      if (!localDirHandleRef.current) {
+        throw new Error(
+          'Re-seleccioná tu carpeta local del Vault en Ajustes → Mente / Obsidian para crear archivos.'
+        );
+      }
+      const res = await writeNoteToLocalVault(
+        localDirHandleRef.current,
+        relativePath,
+        markdown
+      );
+      savedSha = res.sha;
+    } else {
+      const res = await saveNoteToGitHub(obsidianConfig, {
+        path: relativePath,
+        content: markdown,
+        sha: null,
+        message: `Personal OS: crear ${relativePath}`,
+      });
+      savedSha = res.sha;
+    }
+
+    setObsidianFiles((prev) => [
+      ...prev.filter((f) => f.path !== relativePath),
+      { path: relativePath, sha: savedSha, content: markdown },
+    ]);
+    setObsidianMeta((prev) => ({
+      ...prev,
+      syncedAt: new Date().toISOString(),
+    }));
+    setToast(`Nota "${title}.md" guardada en Obsidian.`);
+    return `obs::${relativePath}`;
+  };
+
+  const handleDeleteObsidianNote = async (node) => {
+    if ((obsidianConfig?.mode || 'github') === 'local') {
+      if (!localDirHandleRef.current) {
+        throw new Error(
+          'Re-seleccioná tu carpeta local del Vault en Ajustes para eliminar.'
+        );
+      }
+      await deleteNoteFromLocalVault(localDirHandleRef.current, node.path);
+    } else {
+      await deleteNoteFromGitHub(obsidianConfig, {
+        path: node.path,
+        sha: node.sha,
+        message: `Personal OS: eliminar ${node.path}`,
+      });
+    }
+    setObsidianFiles((prev) => prev.filter((f) => f.path !== node.path));
+    setToast(`Nota "${node.title}" eliminada.`);
+  };
+
+  const handleSaveObsidianNodePosition = (nodeId, nodePath, x, y) => {
+    setObsidianNodePositions((prev) => ({
+      ...prev,
+      [nodePath || nodeId]: { x, y },
+    }));
+  };
+
+  // Live clock tick for WorkPulse
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -115,7 +402,7 @@ export default function App() {
   const [incomingSharedText, setIncomingSharedText] = useState('');
   const [incomingSharedImage, setIncomingSharedImage] = useState(null);
 
-  // Receive shared files (MacroFactor .xlsx/.csv) OR shared receipt text (Mercado Pago / Naranja X)
+  // Receive shared files, images, or receipt text via PWA Web Share Target
   useEffect(() => {
     let cancelled = false;
 
@@ -226,10 +513,13 @@ export default function App() {
     if (tab === 'foco' && subTab) {
       setFocusSubTab(subTab);
     }
+    if (tab === 'ajustes' && subTab) {
+      setSettingsSection(subTab);
+    }
     setStoredTab(tab);
   };
 
-  // WorkPulse state transitions (records finished interval cleanly)
+  // WorkPulse state transitions
   const commitActiveInterval = (prev, now) => {
     if (!prev?.active) return prev?.logs || [];
     const durationSec = Math.max(
@@ -300,7 +590,7 @@ export default function App() {
   // Full backup & reset handlers for Settings
   const handleExportFullBackup = () => ({
     app: 'Personal OS',
-    version: 3,
+    version: 4,
     exportedAt: new Date().toISOString(),
     data: {
       finance,
@@ -313,6 +603,8 @@ export default function App() {
       financeCategories,
       trainingTaxonomy,
       mindCategories,
+      obsidianConfig: { ...obsidianConfig, token: '' }, // omit PAT from exported backup file for safety
+      obsidianNodePositions,
     },
   });
 
@@ -330,6 +622,15 @@ export default function App() {
     if (Array.isArray(d.trainingTaxonomy))
       setTrainingTaxonomy(d.trainingTaxonomy);
     if (d.mindCategories) setMindCategories(d.mindCategories);
+    if (d.obsidianConfig) {
+      setObsidianConfig((prev) => ({
+        ...prev,
+        ...d.obsidianConfig,
+        token: prev.token || d.obsidianConfig.token || '',
+      }));
+    }
+    if (d.obsidianNodePositions)
+      setObsidianNodePositions(d.obsidianNodePositions);
     return true;
   };
 
@@ -344,6 +645,7 @@ export default function App() {
     setFinanceCategories(FINANCE_CATEGORIES);
     setTrainingTaxonomy(DEFAULT_TRAINING_TAXONOMY);
     setMindCategories(MIND_CATEGORIES);
+    handleDisconnectObsidian();
   };
 
   // Voice Copilot confirmation router
@@ -483,6 +785,15 @@ export default function App() {
     ? Math.max(0, Math.floor((nowMs - workPulse.active.startedAt) / 1000))
     : 0;
 
+  const obsidianStateObj = {
+    connected: Boolean(obsidianMeta?.connected),
+    syncedAt: obsidianMeta?.syncedAt || null,
+    noteCount: obsidianFiles.length,
+    syncing: obsidianSyncing,
+    error: obsidianError,
+    lastMessage: obsidianMessage,
+  };
+
   return (
     <div className="min-h-dvh bg-[#000000] text-zinc-100">
       <Navigation
@@ -549,14 +860,28 @@ export default function App() {
 
           {activeTab === 'mente' && (
             <MindModule
-              nodes={mindNodes}
+              nodes={obsidianGraph ? obsidianGraph.nodes : mindNodes}
               setNodes={setMindNodes}
-              categories={mindCategories}
+              categories={
+                obsidianGraph ? obsidianGraph.categories : mindCategories
+              }
+              folders={obsidianGraph ? obsidianGraph.folders : []}
+              obsidianConnected={Boolean(obsidianMeta?.connected)}
+              obsidianConfig={obsidianConfig}
+              obsidianState={obsidianStateObj}
+              onSyncObsidian={handleSyncObsidianActive}
+              onSaveObsidianNote={handleSaveObsidianNote}
+              onCreateObsidianNote={handleCreateObsidianNote}
+              onDeleteObsidianNote={handleDeleteObsidianNote}
+              onSaveNodePosition={handleSaveObsidianNodePosition}
+              onOpenObsidianSettings={() => handleNavigate('ajustes', 'mente')}
             />
           )}
 
           {activeTab === 'ajustes' && (
             <SettingsModule
+              key={settingsSection}
+              initialSection={settingsSection}
               finance={finance}
               setFinance={setFinance}
               financeCategories={financeCategories}
@@ -567,6 +892,12 @@ export default function App() {
               setTrainingLogs={setTrainingLogs}
               mindCategories={mindCategories}
               setMindCategories={setMindCategories}
+              obsidianConfig={obsidianConfig}
+              setObsidianConfig={setObsidianConfig}
+              obsidianState={obsidianStateObj}
+              onSyncObsidianGitHub={() => handleSyncObsidianGitHub(false)}
+              onPickLocalObsidianVault={handlePickLocalObsidianVault}
+              onDisconnectObsidian={handleDisconnectObsidian}
               onExportFullBackup={handleExportFullBackup}
               onRestoreFullBackup={handleRestoreFullBackup}
               onResetAllData={handleResetAllData}

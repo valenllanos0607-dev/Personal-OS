@@ -175,6 +175,13 @@ export default function FinanceModule({
 
   const usdReference = finance.usdReference || 'mep';
 
+  // Ensure default reference is always Dólar MEP unless explicitly changed
+  useEffect(() => {
+    if (!finance.usdReference) {
+      setFinance((prev) => ({ ...prev, usdReference: 'mep' }));
+    }
+  }, [finance.usdReference, setFinance]);
+
   // Auto-open WalletImportModal when shared receipt text or image arrives from Android
   useEffect(() => {
     if (incomingSharedText || incomingSharedImage) {
