@@ -42,6 +42,7 @@ import {
   getTodayISO,
   parseLocalISO,
 } from '../utils/storage.js';
+import PortfolioCharts from './PortfolioCharts.jsx';
 
 export const ASSET_TYPES = {
   cedear: {
@@ -1453,6 +1454,9 @@ export default function PortfolioSection({
           )}
         </form>
       )}
+
+      {/* 2 Balanz-style Portfolio Charts (Patrimonio Pie + Proportional DPT Tenure) */}
+      <PortfolioCharts summary={summary} />
 
       {/* Balanz-style Collapsible Holding Tables */}
       <div className="space-y-3.5">

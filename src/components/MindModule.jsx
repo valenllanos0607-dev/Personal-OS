@@ -78,6 +78,7 @@ export default function MindModule({
 }) {
   const [view, setView] = useState('graph'); // 'graph' | 'list' | 'archivo'
   const [layoutMode, setLayoutMode] = useState('clusters'); // 'clusters' | 'radial' | 'roadmap'
+  const [studyGroupBy, setStudyGroupBy] = useState('folder'); // 'folder' | 'status'
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [graphQuery, setGraphQuery] = useState('');
@@ -685,6 +686,69 @@ export default function MindModule({
   const defaultCat = Object.values(categories)[0] || MIND_CATEGORIES.facultad;
   const getCat = (id) => categories[id] || defaultCat;
 
+  // Quick 1-tap status cycle for didactic study cards (local mode)
+  const handleQuickCycleStatus = (e, node) => {
+    e.stopPropagation();
+    if (obsidianConnected) {
+      setSelectedId(node.id);
+      return;
+    }
+    const order = ['to_learn', 'in_progress', 'mastered'];
+    const idx = order.indexOf(node.status || 'in_progress');
+    const nextStatus = order[(idx + 1) % order.length];
+    setNodes((prev) =>
+      prev.map((n) => (n.id === node.id ? { ...n, status: nextStatus } : n))
+    );
+  };
+
+  // Grouped study sections for didactic "Estudio" view
+  const studyGroups = useMemo(() => {
+    if (studyGroupBy === 'status') {
+      const lanes = [
+        {
+          id: 'to_learn',
+          label: 'Por aprender',
+          dotClass: 'bg-zinc-400',
+          items: [],
+        },
+        {
+          id: 'in_progress',
+          label: 'En progreso',
+          dotClass: 'bg-amber-400',
+          items: [],
+        },
+        {
+          id: 'mastered',
+          label: 'Dominado',
+          dotClass: 'bg-emerald-400',
+          items: [],
+        },
+      ];
+      const byId = Object.fromEntries(lanes.map((l) => [l.id, l]));
+      for (const n of visibleNodes) {
+        (byId[n.status] || byId.in_progress).items.push(n);
+      }
+      return lanes.filter((l) => l.items.length > 0);
+    }
+
+    const map = new Map();
+    for (const n of visibleNodes) {
+      const cat = getCat(n.category);
+      if (!map.has(cat.id)) {
+        map.set(cat.id, {
+          id: cat.id,
+          label: cat.label,
+          dotClass: cat.dotClass,
+          items: [],
+        });
+      }
+      map.get(cat.id).items.push(n);
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.items.length - a.items.length
+    );
+  }, [visibleNodes, studyGroupBy, categories]);
+
   const renderDetailPanel = () => {
     if (!selectedNode || !editDraft) return null;
     const cat = getCat(selectedNode.category);
@@ -935,34 +999,34 @@ export default function MindModule({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Header */}
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
+    <div className="space-y-4">
+      {/* Clean Mobile-First Header */}
+      <header className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-white">Mente</h1>
-          <p className="text-sm text-zinc-500 mt-0.5">
+          <p className="text-xs sm:text-sm text-zinc-500 mt-0.5 truncate">
             {obsidianConnected
-              ? `Extensión Obsidian (${
-                  obsidianConfig?.mode === 'local'
-                    ? obsidianConfig?.vaultName || 'Carpeta local'
-                    : obsidianConfig?.repo
-                })`
-              : 'Red neuronal de aprendizaje (modo local)'}{' '}
+              ? obsidianConfig?.mode === 'local'
+                ? obsidianConfig?.vaultName || 'Obsidian local'
+                : obsidianConfig?.repo
+              : 'Mapa de conocimiento'}{' '}
             · <span className="mono-num text-zinc-300">{nodes.length}</span>{' '}
-            nodos ·{' '}
+            notas ·{' '}
             <span className="mono-num text-zinc-300">{totalConnections}</span>{' '}
-            conexiones
+            vínculos ·{' '}
+            <span className="mono-num text-emerald-300">
+              {statusCounts.masteredPct}%
+            </span>
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Sync button when connected */}
+        <div className="flex items-center gap-1.5 shrink-0">
           {obsidianConnected && (
             <button
               type="button"
               disabled={obsidianState?.syncing}
               onClick={onSyncObsidian}
-              className="flex items-center gap-1.5 rounded-xl border border-[#22222C] bg-[#0C0C0E] px-3 py-2 text-xs text-zinc-200 hover:border-zinc-500 hover:text-white disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#22222C] bg-[#0C0C0E] px-2.5 py-2 text-xs text-zinc-200 hover:border-zinc-500 hover:text-white disabled:opacity-50 cursor-pointer"
               title="Sincronizar notas .md desde Obsidian"
             >
               <RefreshCw
@@ -970,55 +1034,15 @@ export default function MindModule({
                   obsidianState?.syncing ? 'animate-spin' : ''
                 }`}
               />
-              <span>
+              <span className="hidden sm:inline">
                 {obsidianState?.syncing
-                  ? 'Sincronizando...'
+                  ? 'Sync...'
                   : obsidianState?.syncedAt
-                  ? `Sync ${formatTimeHHMM(obsidianState.syncedAt)}`
-                  : 'Sincronizar'}
+                  ? formatTimeHHMM(obsidianState.syncedAt)
+                  : 'Sync'}
               </span>
             </button>
           )}
-
-          {/* View Toggle */}
-          <div className="inline-flex items-center rounded-xl border border-[#1C1C20] bg-[#0C0C0E] p-1">
-            <button
-              type="button"
-              onClick={() => setView('graph')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-                view === 'graph'
-                  ? 'bg-[#1D1D24] text-white font-medium'
-                  : 'text-zinc-500 hover:text-zinc-300'
-              }`}
-            >
-              <Network className="h-3.5 w-3.5" />
-              <span>Red neuronal</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('list')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-                view === 'list'
-                  ? 'bg-[#1D1D24] text-white font-medium'
-                  : 'text-zinc-500 hover:text-zinc-300'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              <span>Lista</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('archivo')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-                view === 'archivo'
-                  ? 'bg-[#1D1D24] text-white font-medium'
-                  : 'text-zinc-500 hover:text-zinc-300'
-              }`}
-            >
-              <BookMarked className="h-3.5 w-3.5" />
-              <span>Archivo</span>
-            </button>
-          </div>
 
           {view !== 'archivo' && (
             <button
@@ -1027,14 +1051,46 @@ export default function MindModule({
                 setForm((p) => ({ ...p, folder: defaultFolder }));
                 setShowNewModal(true);
               }}
-              className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 active:scale-[0.98] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-medium text-black transition-opacity hover:opacity-90 active:scale-[0.98] cursor-pointer"
             >
-              <Plus className="h-4 w-4" strokeWidth={2.2} />
-              <span>Nuevo nodo</span>
+              <Plus className="h-3.5 w-3.5" strokeWidth={2.4} />
+              <span>Nueva nota</span>
             </button>
           )}
         </div>
       </header>
+
+      {/* Clean Underlined Sub-Tabs (matches Finanzas & Foco) */}
+      <div className="border-b border-[#1C1C20]">
+        <div className="flex items-center gap-6">
+          {[
+            { id: 'graph', label: 'Mapa', icon: Network },
+            { id: 'list', label: 'Estudio', icon: List },
+            { id: 'archivo', label: 'Archivo', icon: BookMarked },
+          ].map((t) => {
+            const Icon = t.icon;
+            const active = view === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setView(t.id)}
+                className={`relative pb-3 inline-flex items-center gap-1.5 text-sm transition-colors cursor-pointer ${
+                  active
+                    ? 'text-white font-medium'
+                    : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{t.label}</span>
+                {active && (
+                  <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-white" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* VIEW 3: Archivo / Cultura + Journal */}
       {view === 'archivo' && (
@@ -1047,24 +1103,22 @@ export default function MindModule({
         />
       )}
 
-      {/* Discreet Offline / Connect Obsidian Banner */}
+      {/* Discreet Compact Obsidian Prompt (when offline) */}
       {view !== 'archivo' && !obsidianConnected && (
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-[#1E1E26] bg-[#0C0C0E] px-4 py-3">
-          <div className="flex items-center gap-2.5 text-xs text-zinc-400">
-            <Cloud className="h-4 w-4 text-violet-400 shrink-0" />
-            <span>
-              Mostrando nodos locales. Conectá tu Vault de Obsidian para ver y
-              editar tus archivos <span className="mono-num text-zinc-300">.md</span>{' '}
-              y <span className="mono-num text-zinc-300">[[wikilinks]]</span> reales.
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#1B1B22] bg-[#0A0A0D] px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-xs text-zinc-400 min-w-0">
+            <Cloud className="h-3.5 w-3.5 text-violet-400 shrink-0" />
+            <span className="truncate">
+              Modo local · Conectá Obsidian para leer tu Vault real
             </span>
           </div>
           <button
             type="button"
             onClick={onOpenObsidianSettings}
-            className="inline-flex items-center gap-1.5 self-start sm:self-auto shrink-0 rounded-xl border border-[#2A2A34] bg-[#141418] px-3 py-1.5 text-xs text-zinc-200 hover:border-zinc-500 hover:text-white cursor-pointer"
+            className="inline-flex items-center gap-1 shrink-0 rounded-lg border border-[#2A2A34] bg-[#141418] px-2.5 py-1 text-[11px] text-zinc-200 hover:border-zinc-500 hover:text-white cursor-pointer"
           >
-            <Settings className="h-3.5 w-3.5" />
-            <span>Conectar Obsidian</span>
+            <Settings className="h-3 w-3" />
+            <span>Conectar</span>
           </button>
         </div>
       )}
@@ -1075,45 +1129,45 @@ export default function MindModule({
         </div>
       )}
 
-      {/* Folder / Category Filter Bar */}
+      {/* Single-Row Scrollable Folder Filter Strip (zero clutter on mobile!) */}
       {view !== 'archivo' && (
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setCategoryFilter('all')}
-          className={`rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-            categoryFilter === 'all'
-              ? 'bg-white text-black font-medium'
-              : 'border border-[#1C1C20] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          Todas ({nodes.length})
-        </button>
-        {Object.values(categories).map((cat) => (
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           <button
-            key={cat.id}
             type="button"
-            onClick={() => setCategoryFilter(cat.id)}
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-              categoryFilter === cat.id
-                ? 'border border-[#30303B] bg-[#181820] text-white font-medium'
+            onClick={() => setCategoryFilter('all')}
+            className={`shrink-0 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+              categoryFilter === 'all'
+                ? 'bg-white text-black font-medium'
                 : 'border border-[#1C1C20] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${cat.dotClass}`} />
-            <span>{cat.label}</span>
+            Todas ({nodes.length})
           </button>
-        ))}
-      </div>
+          {Object.values(categories).map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setCategoryFilter(cat.id)}
+              className={`shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                categoryFilter === cat.id
+                  ? 'border border-[#30303B] bg-[#181820] text-white font-medium'
+                  : 'border border-[#1C1C20] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${cat.dotClass}`} />
+              <span>{cat.label}</span>
+            </button>
+          ))}
+        </div>
       )}
 
       {/* VIEW 1: Organized, Animated, Didactic Neural Graph */}
       {view === 'graph' && (
         <div className="space-y-3">
-          {/* Didactic Graph Control Bar */}
-          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between rounded-2xl border border-[#1C1C20] bg-[#0C0C0E] px-3.5 py-2.5">
+          {/* Didactic Graph Control Bar (clean 2-row on mobile, 1-row on desktop) */}
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between rounded-2xl border border-[#1C1C20] bg-[#0C0C0E] p-2.5 sm:px-3.5">
             {/* 3 Layout Modes */}
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="grid grid-cols-3 sm:flex sm:items-center gap-1 rounded-xl bg-[#070709] p-1 border border-[#18181E]">
               {LAYOUT_MODES.map((m) => {
                 const Icon = m.icon;
                 const active = layoutMode === m.id;
@@ -1125,21 +1179,21 @@ export default function MindModule({
                       setLayoutMode(m.id);
                       setManualPositions({});
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-all cursor-pointer ${
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 sm:px-2.5 py-1.5 text-[11px] sm:text-xs transition-all cursor-pointer ${
                       active
-                        ? 'border-white/25 bg-[#1B1B22] text-white font-medium'
-                        : 'border-transparent bg-transparent text-zinc-400 hover:bg-[#131318] hover:text-zinc-200'
+                        ? 'bg-[#1C1C24] text-white font-medium'
+                        : 'text-zinc-500 hover:text-zinc-200'
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span>{m.label}</span>
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{m.label}</span>
                   </button>
                 );
               })}
             </div>
 
             {/* In-graph Search + Local Focus + Labels Toggle + Auto-Arrange */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <div className="relative flex-1 sm:flex-initial sm:w-52">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
                 <input
@@ -1202,14 +1256,14 @@ export default function MindModule({
                   type="button"
                   onClick={() => setLocalFocusOnly((v) => !v)}
                   title="Aislar solo este nodo y sus conexiones directas"
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-xl border p-2 sm:px-2.5 sm:py-1.5 text-xs transition-colors cursor-pointer shrink-0 ${
                     localFocusOnly
                       ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 font-medium'
                       : 'border-[#22222A] bg-[#08080A] text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   <Focus className="h-3.5 w-3.5" />
-                  <span>Solo vecinos</span>
+                  <span className="hidden sm:inline">Solo vecinos</span>
                 </button>
               )}
 
@@ -1217,24 +1271,24 @@ export default function MindModule({
                 type="button"
                 onClick={() => setShowAllLabels((v) => !v)}
                 title="Mostrar u ocultar todos los títulos en el mapa"
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-xl border p-2 sm:px-2.5 sm:py-1.5 text-xs transition-colors cursor-pointer shrink-0 ${
                   showAllLabels
                     ? 'border-white/30 bg-[#1B1B22] text-white font-medium'
                     : 'border-[#22222A] bg-[#08080A] text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 <Eye className="h-3.5 w-3.5" />
-                <span>Títulos</span>
+                <span className="hidden sm:inline">Títulos</span>
               </button>
 
               <button
                 type="button"
                 onClick={resetView}
                 title="Reordenar nodos y encuadrar toda la red"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#22222A] bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#22222A] bg-[#08080A] p-2 sm:px-2.5 sm:py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white cursor-pointer shrink-0"
               >
                 <Compass className="h-3.5 w-3.5" />
-                <span>Ordenar</span>
+                <span className="hidden sm:inline">Ordenar</span>
               </button>
             </div>
           </div>
@@ -1333,7 +1387,7 @@ export default function MindModule({
                 onPointerUp={handlePointerUp}
                 onPointerCancel={handlePointerUp}
                 onWheel={handleWheel}
-                className="h-[460px] sm:h-[540px] w-full select-none touch-none cursor-grab active:cursor-grabbing"
+                className="h-[340px] sm:h-[460px] lg:h-[530px] w-full select-none touch-none cursor-grab active:cursor-grabbing"
               >
                 <defs>
                   <filter
@@ -1687,13 +1741,16 @@ export default function MindModule({
               </svg>
             </div>
 
+            {/* Desktop Side Inspector */}
             {selectedNode && (
-              <div className="lg:col-span-4">{renderDetailPanel()}</div>
+              <div className="hidden lg:block lg:col-span-4">
+                {renderDetailPanel()}
+              </div>
             )}
           </div>
 
           {/* Didactic Legend & Learning Progress Strip */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-[#19191F] bg-[#0A0A0D] px-4 py-3 text-[11px] text-zinc-400">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-[#19191F] bg-[#0A0A0D] px-4 py-3 text-[11px] text-zinc-400">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-full border border-emerald-400 bg-emerald-400/20" />
@@ -1722,13 +1779,8 @@ export default function MindModule({
                   </strong>
                 </span>
               </span>
-              <span className="hidden md:inline text-zinc-600">·</span>
-              <span className="hidden md:inline text-zinc-500">
-                Tamaño del nodo = cantidad de conexiones
-              </span>
             </div>
 
-            {/* Mini Mastery Progress Bar */}
             <div className="flex items-center gap-2.5 shrink-0">
               <span className="mono-num text-zinc-400">
                 Dominio {statusCounts.masteredPct}%
@@ -1745,111 +1797,252 @@ export default function MindModule({
               </div>
             </div>
           </div>
+
+          {/* Mobile Didactic Topic Deck below canvas (1-tap exploration without pinching!) */}
+          <div className="lg:hidden space-y-2.5">
+            <div className="flex items-center justify-between px-1">
+              <p className="text-xs font-medium text-zinc-300">
+                Explorar conceptos ({visibleNodes.length})
+              </p>
+              <span className="text-[11px] text-zinc-500">
+                Tocá para abrir y ver conexiones
+              </span>
+            </div>
+            <div className="space-y-2">
+              {visibleNodes.map((node) => {
+                const cat = getCat(node.category);
+                const st =
+                  MIND_STATUSES[node.status] || MIND_STATUSES.in_progress;
+                const linkCount = (node.links || []).filter((id) =>
+                  visibleIdSet.has(id)
+                ).length;
+
+                return (
+                  <button
+                    key={node.id}
+                    type="button"
+                    onClick={() => flyToNode(node.id)}
+                    className="w-full surface-card px-4 py-3 text-left flex items-center justify-between gap-3 active:scale-[0.99] transition-all cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`h-2 w-2 rounded-full shrink-0 ${cat.dotClass}`}
+                        />
+                        <p className="text-sm font-medium text-zinc-100 truncate">
+                          {node.title}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500 pl-4">
+                        <span>{cat.label}</span>
+                        <span>·</span>
+                        <span className="mono-num">
+                          {linkCount}{' '}
+                          {linkCount === 1 ? 'vínculo' : 'vínculos'}
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${st.badgeClass}`}
+                    >
+                      {st.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
-      {/* VIEW 2: List / Cards */}
+      {/* VIEW 2: Didactic Study Board (Grouped by Folder or Learning Stage) */}
       {view === 'list' && (
         <div
           className={`grid grid-cols-1 gap-4 ${
             selectedNode ? 'lg:grid-cols-12' : ''
           }`}
         >
-          <div className={`space-y-3.5 ${selectedNode ? 'lg:col-span-8' : ''}`}>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar notas, carpetas, #tags o contenido..."
-                className="w-full rounded-xl border border-[#1C1C20] bg-[#0C0C0E] pl-10 pr-4 py-2.5 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-              />
+          <div className={`space-y-4 ${selectedNode ? 'lg:col-span-8' : ''}`}>
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar conceptos, #tags o contenido..."
+                  className="w-full rounded-xl border border-[#1C1C20] bg-[#0C0C0E] pl-10 pr-4 py-2 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
+              </div>
+
+              <div className="inline-flex items-center self-start sm:self-auto rounded-xl border border-[#1E1E26] bg-[#0A0A0D] p-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setStudyGroupBy('folder')}
+                  className={`rounded-lg px-3 py-1 transition-colors cursor-pointer ${
+                    studyGroupBy === 'folder'
+                      ? 'bg-[#1B1B22] text-white font-medium'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  Por carpeta
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudyGroupBy('status')}
+                  className={`rounded-lg px-3 py-1 transition-colors cursor-pointer ${
+                    studyGroupBy === 'status'
+                      ? 'bg-[#1B1B22] text-white font-medium'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  Por dominio
+                </button>
+              </div>
             </div>
 
-            {visibleNodes.length === 0 ? (
+            {studyGroups.length === 0 ? (
               <div className="surface-card p-8 text-center text-sm text-zinc-500">
                 No se encontraron notas para este filtro.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {visibleNodes.map((node) => {
-                  const cat = getCat(node.category);
-                  const st =
-                    MIND_STATUSES[node.status] || MIND_STATUSES.in_progress;
-                  const active = selectedId === node.id;
-                  const linkedTitles = (node.links || [])
-                    .map((id) => nodesById.get(id)?.title)
-                    .filter(Boolean);
-
-                  return (
-                    <button
-                      key={node.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedId(node.id);
-                        setShowLinkPicker(false);
-                      }}
-                      className={`surface-card p-4 text-left space-y-2.5 transition-all cursor-pointer ${
-                        active
-                          ? 'border-white/40 bg-[#121217]'
-                          : 'hover:border-[#2C2C36]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
+              <div className="space-y-5">
+                {studyGroups.map((group) => (
+                  <div key={group.id} className="space-y-2.5">
+                    <div className="flex items-center justify-between px-1">
+                      <h3 className="text-base text-zinc-200 flex items-center gap-2">
                         <span
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium ${cat.badgeClass}`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${cat.dotClass}`}
-                          />
-                          {cat.label}
+                          className={`h-2 w-2 rounded-full ${group.dotClass}`}
+                        />
+                        <span>{group.label}</span>
+                        <span className="mono-num text-xs text-zinc-500 not-italic font-sans">
+                          ({group.items.length})
                         </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] ${st.badgeClass}`}
-                        >
-                          {st.label}
-                        </span>
-                      </div>
+                      </h3>
+                    </div>
 
-                      <div>
-                        <h3 className="text-base text-white">{node.title}</h3>
-                        <p className="text-xs text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
-                          {node.content || 'Sin apuntes todavía.'}
-                        </p>
-                      </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {group.items.map((node) => {
+                        const cat = getCat(node.category);
+                        const st =
+                          MIND_STATUSES[node.status] ||
+                          MIND_STATUSES.in_progress;
+                        const active = selectedId === node.id;
+                        const linkedNodes = (node.links || [])
+                          .map((id) => nodesById.get(id))
+                          .filter(Boolean);
 
-                      {node.tags?.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {node.tags.slice(0, 4).map((t) => (
-                            <span
-                              key={t}
-                              className="mono-num text-[10px] text-zinc-500"
-                            >
-                              #{t}
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                        return (
+                          <div
+                            key={node.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              setSelectedId(node.id);
+                              setShowLinkPicker(false);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                setSelectedId(node.id);
+                                setShowLinkPicker(false);
+                              }
+                            }}
+                            className={`surface-card p-4 text-left space-y-2.5 transition-all cursor-pointer ${
+                              active
+                                ? 'border-white/40 bg-[#121217]'
+                                : 'hover:border-[#2C2C36]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium ${cat.badgeClass}`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${cat.dotClass}`}
+                                />
+                                {cat.label}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => handleQuickCycleStatus(e, node)}
+                                title={
+                                  obsidianConnected
+                                    ? 'Abrir para cambiar estado'
+                                    : 'Tocá para avanzar estado de dominio'
+                                }
+                                className={`rounded-full border px-2 py-0.5 text-[10px] transition-opacity hover:opacity-80 cursor-pointer ${st.badgeClass}`}
+                              >
+                                {st.label}
+                              </button>
+                            </div>
 
-                      <div className="flex items-center gap-1.5 pt-1 text-[11px] text-zinc-500">
-                        <Link2 className="h-3 w-3 shrink-0" />
-                        <span className="truncate">
-                          {linkedTitles.length > 0
-                            ? linkedTitles.join(' · ')
-                            : 'Sin wikilinks'}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                            <div>
+                              <h3 className="text-base text-white">
+                                {node.title}
+                              </h3>
+                              <p className="text-xs text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
+                                {node.content || 'Sin apuntes todavía.'}
+                              </p>
+                            </div>
+
+                            {linkedNodes.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pt-1">
+                                {linkedNodes.slice(0, 3).map((ln) => (
+                                  <button
+                                    key={ln.id}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedId(ln.id);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-md border border-[#22222C] bg-[#0A0A0E] px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-zinc-500 hover:text-zinc-200 cursor-pointer"
+                                  >
+                                    <Link2 className="h-2.5 w-2.5" />
+                                    <span className="truncate max-w-[120px]">
+                                      {ln.title}
+                                    </span>
+                                  </button>
+                                ))}
+                                {linkedNodes.length > 3 && (
+                                  <span className="mono-num text-[10px] text-zinc-500 self-center pl-1">
+                                    +{linkedNodes.length - 3}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
 
           {selectedNode && (
-            <div className="lg:col-span-4">{renderDetailPanel()}</div>
+            <div className="hidden lg:block lg:col-span-4">
+              {renderDetailPanel()}
+            </div>
           )}
+        </div>
+      )}
+
+      {/* Mobile Slide-Up Inspector Bottom Sheet (when tapping any node on phone/tablet) */}
+      {selectedNode && view !== 'archivo' && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm"
+          onClick={() => {
+            setSelectedId(null);
+            setShowLinkPicker(false);
+          }}
+        >
+          <div
+            className="w-full max-h-[88dvh] overflow-y-auto rounded-t-2xl border-t border-[#24242E] bg-[#0C0C0E] pb-[env(safe-area-inset-bottom)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {renderDetailPanel()}
+          </div>
         </div>
       )}
 
