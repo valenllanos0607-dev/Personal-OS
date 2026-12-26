@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
-import { offsetDaysISO, toLocalISO } from './storage.js';
+import { createId, offsetDaysISO, toLocalISO } from './storage.js';
+import { getDaySessions } from '../data/trainingTaxonomy.js';
 
 function normHeader(raw) {
   return String(raw ?? '')
@@ -571,6 +572,55 @@ export async function parseUploadedFile(file) {
  * Smart deduplication merge into localStorage trainingLogs map (keyed by YYYY-MM-DD).
  * Updates existing dates cleanly without creating duplicate records.
  */
+function inferHierarchySession(text = '') {
+  const n = normHeader(text);
+  if (/(sparring|guanteo)/.test(n)) {
+    return { categoryId: 'artes_marciales', subcategoryId: 'sparring', details: {} };
+  }
+  if (/(bjj\s*gi|\bgi\b)/.test(n) && !/(no-?gi)/.test(n)) {
+    return { categoryId: 'artes_marciales', subcategoryId: 'bjj_gi', details: {} };
+  }
+  if (/(bjj|jiu|grappling|no-?gi|guardia)/.test(n)) {
+    return { categoryId: 'artes_marciales', subcategoryId: 'bjj_nogi', details: {} };
+  }
+  if (/(wrestling|lucha|takedown|jaula)/.test(n)) {
+    return { categoryId: 'artes_marciales', subcategoryId: 'wrestling', details: {} };
+  }
+  if (/(kickboxing|muay\s*thai)/.test(n)) {
+    return { categoryId: 'artes_marciales', subcategoryId: 'kickboxing', details: {} };
+  }
+  if (/(boxeo|boxing)/.test(n)) {
+    return { categoryId: 'artes_marciales', subcategoryId: 'boxeo', details: {} };
+  }
+  if (/\bmma\b/.test(n)) {
+    return { categoryId: 'artes_marciales', subcategoryId: 'mma', details: {} };
+  }
+  if (/(cardio|correr|running|bici|ciclismo|soga|zona\s*[1-5]|z[1-5])/.test(n)) {
+    return { categoryId: 'gym', subcategoryId: 'cardio', details: {} };
+  }
+  if (/(hiit|resistencia|sprint|circuito)/.test(n)) {
+    return { categoryId: 'gym', subcategoryId: 'resistencia', details: {} };
+  }
+  if (/(potencia|pliometr|salto)/.test(n)) {
+    return { categoryId: 'gym', subcategoryId: 'potencia', details: {} };
+  }
+  if (/(descanso|rest|movilidad|estiramiento)/.test(n)) {
+    return { categoryId: 'recuperacion', subcategoryId: 'movilidad', details: {} };
+  }
+  const focus = /(upper|superior|pecho|espalda|press\s*banca|dominad)/.test(n)
+    ? 'Tren superior'
+    : /(lower|inferior|pierna|sentadilla|squat|deadlift|peso\s*muerto)/.test(n)
+    ? 'Tren inferior'
+    : /(full\s*body)/.test(n)
+    ? 'Full body'
+    : undefined;
+  return {
+    categoryId: 'gym',
+    subcategoryId: 'fuerza',
+    details: focus ? { focus } : {},
+  };
+}
+
 export function mergeImportedIntoLogs(prevLogs, parsed) {
   const next = { ...prevLogs };
   let nutritionAdded = 0;
@@ -591,10 +641,7 @@ export function mergeImportedIntoLogs(prevLogs, parsed) {
 
     next[entry.date] = {
       date: entry.date,
-      activities: existing?.activities || [],
-      durationMin: existing?.durationMin ?? null,
-      rpe: existing?.rpe ?? null,
-      notes: existing?.notes || '',
+      sessions: existing ? getDaySessions(existing) : [],
       ...existing,
       weight: entry.weight !== undefined ? entry.weight : existing?.weight ?? null,
       trendWeight:
@@ -614,28 +661,42 @@ export function mergeImportedIntoLogs(prevLogs, parsed) {
 
   for (const entry of parsed.workoutEntries || []) {
     const existing = next[entry.date];
-    const hadWorkout = Boolean(
-      existing &&
-        ((existing.activities && existing.activities.length > 0) ||
-          (existing.notes && existing.notes.trim()) ||
-          existing.durationMin)
-    );
-    if (hadWorkout) workoutsUpdated += 1;
-    else workoutsAdded += 1;
+    const existingSessions = existing ? getDaySessions(existing) : [];
+    const inferred = inferHierarchySession(entry.notes || '');
+    const importedSession = {
+      id: `mf_${entry.date}`,
+      categoryId: inferred.categoryId,
+      subcategoryId: inferred.subcategoryId,
+      details: inferred.details,
+      durationMin: entry.durationMin ?? null,
+      rpe: entry.rpe ?? null,
+      notes: entry.notes || '',
+      source: 'mf_import',
+    };
 
-    const mergedActivities = Array.from(
-      new Set([...(existing?.activities || []), ...(entry.activities || [])])
+    const existingImportIdx = existingSessions.findIndex(
+      (s) => s.id === importedSession.id || s.notes === importedSession.notes
     );
+    let nextSessions;
+    if (existingImportIdx !== -1) {
+      workoutsUpdated += 1;
+      nextSessions = existingSessions.map((s, idx) =>
+        idx === existingImportIdx ? { ...s, ...importedSession } : s
+      );
+    } else if (existingSessions.length > 0 && !existing?.sessions) {
+      workoutsUpdated += 1;
+      nextSessions = [importedSession];
+    } else {
+      workoutsAdded += 1;
+      nextSessions = [...existingSessions, importedSession];
+    }
 
     next[entry.date] = {
       date: entry.date,
       weight: existing?.weight ?? null,
       macrosHit: existing?.macrosHit ?? false,
       ...existing,
-      activities: mergedActivities,
-      durationMin: entry.durationMin ?? existing?.durationMin ?? null,
-      rpe: entry.rpe ?? existing?.rpe ?? null,
-      notes: entry.notes || existing?.notes || '',
+      sessions: nextSessions,
     };
   }
 

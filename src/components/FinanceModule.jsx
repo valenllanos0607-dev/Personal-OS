@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CreditCard,
   DollarSign,
+  Download,
   Pencil,
   PiggyBank,
   Plus,
+  RefreshCw,
   Repeat,
   Tag,
   Trash2,
@@ -22,6 +24,16 @@ import {
 } from 'recharts';
 import { FINANCE_CATEGORIES } from '../data/initialData.js';
 import { FINANCE_ICONS_MAP } from './SettingsModule.jsx';
+import PortfolioSection, { computeAssetValuation } from './PortfolioSection.jsx';
+import WalletImportModal from './WalletImportModal.jsx';
+import {
+  DOLAR_REFERENCE_OPTIONS,
+  fetchLiveDolarRates,
+  formatTimeHHMM,
+  readCryptoCache,
+  readDolarCache,
+} from '../utils/marketData.js';
+import { WALLET_OPTIONS, getWalletMeta } from '../utils/walletParser.js';
 import {
   capitalizeFirst,
   createId,
@@ -105,21 +117,36 @@ export default function FinanceModule({
   finance,
   setFinance,
   categories = FINANCE_CATEGORIES,
+  incomingSharedText = '',
+  onConsumeSharedText,
 }) {
   const [subTab, setSubTab] = useState('movimientos');
+
+  // Live 24/7 DolarAPI state (cached in localStorage for offline fallback)
+  const [dolarCache, setDolarCache] = useState(() => readDolarCache());
+  const [loadingDolar, setLoadingDolar] = useState(false);
+  const [dolarError, setDolarError] = useState('');
+  const [showDolarPanel, setShowDolarPanel] = useState(false);
   const [editingRate, setEditingRate] = useState(false);
   const [rateDraft, setRateDraft] = useState(String(finance.usdRate));
+
+  // Shared live crypto cache so Bento Net Worth matches Portfolio Tracker 100%
+  const [cryptoPrices, setCryptoPrices] = useState(
+    () => readCryptoCache()?.prices || {}
+  );
 
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState(String(finance.monthlyBudget));
 
-  // Modals / forms
+  // Modals & filters
   const [showTxModal, setShowTxModal] = useState(false);
+  const [showWalletModal, setShowWalletModal] = useState(false);
   const [txForm, setTxForm] = useState({
     description: '',
     amount: '',
     currency: 'ARS',
     category: 'super',
+    wallet: 'mp',
     date: getTodayISO(),
   });
 
@@ -141,17 +168,61 @@ export default function FinanceModule({
     billingDay: '10',
   });
 
-  const [showAssetForm, setShowAssetForm] = useState(false);
-  const [assetForm, setAssetForm] = useState({
-    name: '',
-    type: 'Liquidez',
-    amount: '',
-    currency: 'USD',
-  });
-  const [editingAssetId, setEditingAssetId] = useState(null);
-  const [editingAssetValue, setEditingAssetValue] = useState('');
-
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [walletFilter, setWalletFilter] = useState('all');
+
+  const usdReference = finance.usdReference || 'mep';
+
+  // Auto-open WalletImportModal when shared receipt text arrives from Android
+  useEffect(() => {
+    if (incomingSharedText) {
+      setShowWalletModal(true);
+    }
+  }, [incomingSharedText]);
+
+  // Fetch live DolarAPI rates on mount & on manual refresh
+  const handleRefreshDolar = async () => {
+    setLoadingDolar(true);
+    setDolarError('');
+    try {
+      const payload = await fetchLiveDolarRates();
+      setDolarCache(payload);
+      if (usdReference !== 'manual' && payload.rates?.[usdReference]?.venta) {
+        const nextVenta = Math.round(payload.rates[usdReference].venta);
+        setFinance((prev) => ({ ...prev, usdRate: nextVenta }));
+      }
+    } catch {
+      setDolarError('Sin conexión a DolarAPI · usando última cotización guardada');
+    } finally {
+      setLoadingDolar(false);
+    }
+  };
+
+  useEffect(() => {
+    handleRefreshDolar();
+  }, []);
+
+  const handleSelectUsdReference = (refId) => {
+    if (refId === 'manual') {
+      setFinance((prev) => ({ ...prev, usdReference: 'manual' }));
+      setRateDraft(String(finance.usdRate));
+      setEditingRate(true);
+      return;
+    }
+    const liveVenta = dolarCache?.rates?.[refId]?.venta;
+    setFinance((prev) => ({
+      ...prev,
+      usdReference: refId,
+      usdRate: liveVenta ? Math.round(liveVenta) : prev.usdRate,
+    }));
+  };
+
+  const effectiveUsdRate = useMemo(() => {
+    if (usdReference !== 'manual' && dolarCache?.rates?.[usdReference]?.venta) {
+      return Number(dolarCache.rates[usdReference].venta);
+    }
+    return Number(finance.usdRate) || 1;
+  }, [usdReference, dolarCache, finance.usdRate]);
 
   const now = new Date();
   const currentYear = now.getFullYear();
@@ -164,7 +235,7 @@ export default function FinanceModule({
 
   const toARS = (amount, currency) => {
     const num = Number(amount) || 0;
-    return currency === 'USD' ? num * (finance.usdRate || 1) : num;
+    return currency === 'USD' ? num * effectiveUsdRate : num;
   };
 
   // Calculations for Bento & Chart
@@ -193,14 +264,15 @@ export default function FinanceModule({
     const budgetPct =
       finance.monthlyBudget > 0 ? (spent / finance.monthlyBudget) * 100 : 0;
 
-    // Net worth from assets
-    const nwARS = finance.assets.reduce(
-      (sum, a) => sum + toARS(a.amount, a.currency),
+    // Net worth using real-time Portfolio valuations + live selected USD rate
+    const nwARS = (finance.assets || []).reduce(
+      (sum, a) =>
+        sum + computeAssetValuation(a, effectiveUsdRate, cryptoPrices).currentARS,
       0
     );
-    const nwUSD = finance.usdRate > 0 ? nwARS / finance.usdRate : 0;
+    const nwUSD = effectiveUsdRate > 0 ? nwARS / effectiveUsdRate : 0;
 
-    // Upcoming monthly payments (active installments + active subscriptions)
+    // Upcoming monthly payments
     const activeInst = finance.installments.filter(
       (i) => i.paidInstallments < i.totalInstallments
     );
@@ -238,11 +310,12 @@ export default function FinanceModule({
       });
     }
 
-    // Group transactions by date descending
-    const filtered =
-      categoryFilter === 'all'
-        ? finance.transactions
-        : finance.transactions.filter((t) => t.category === categoryFilter);
+    const filtered = finance.transactions.filter((t) => {
+      if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
+      if (walletFilter !== 'all' && (t.wallet || 'otro') !== walletFilter)
+        return false;
+      return true;
+    });
 
     const sorted = [...filtered].sort((a, b) => {
       if (b.date !== a.date) return b.date.localeCompare(a.date);
@@ -276,18 +349,31 @@ export default function FinanceModule({
       paceSeries: series,
       groupedTransactions: groups,
     };
-  }, [finance, categoryFilter, currentYear, currentMonth, currentDay, daysInMonth]);
+  }, [
+    finance,
+    effectiveUsdRate,
+    cryptoPrices,
+    categoryFilter,
+    walletFilter,
+    currentYear,
+    currentMonth,
+    currentDay,
+    daysInMonth,
+  ]);
 
   const expectedPaceToday = (finance.monthlyBudget / daysInMonth) * currentDay;
   const isOverPace = spentThisMonthARS > expectedPaceToday * 1.05;
 
-  // Handlers
   const saveRate = () => {
     const parsed = Number.parseFloat(rateDraft.replace(',', '.'));
     if (Number.isFinite(parsed) && parsed > 0) {
-      setFinance((prev) => ({ ...prev, usdRate: Math.round(parsed) }));
+      setFinance((prev) => ({
+        ...prev,
+        usdReference: 'manual',
+        usdRate: Math.round(parsed),
+      }));
     } else {
-      setRateDraft(String(finance.usdRate));
+      setRateDraft(String(effectiveUsdRate));
     }
     setEditingRate(false);
   };
@@ -305,7 +391,8 @@ export default function FinanceModule({
   const handleAddTx = (e) => {
     e.preventDefault();
     const amount = Number.parseFloat(txForm.amount.replace(',', '.'));
-    if (!txForm.description.trim() || !Number.isFinite(amount) || amount <= 0) return;
+    if (!txForm.description.trim() || !Number.isFinite(amount) || amount <= 0)
+      return;
 
     const newTx = {
       id: createId('tx'),
@@ -313,6 +400,7 @@ export default function FinanceModule({
       amount,
       currency: txForm.currency,
       category: txForm.category,
+      wallet: txForm.wallet || 'mp',
       date: txForm.date || getTodayISO(),
     };
 
@@ -325,9 +413,17 @@ export default function FinanceModule({
       amount: '',
       currency: 'ARS',
       category: 'super',
+      wallet: 'mp',
       date: getTodayISO(),
     });
     setShowTxModal(false);
+  };
+
+  const handleConfirmWalletImports = (importedItems) => {
+    setFinance((prev) => ({
+      ...prev,
+      transactions: [...importedItems, ...prev.transactions],
+    }));
   };
 
   const handleDeleteTx = (id) => {
@@ -356,7 +452,8 @@ export default function FinanceModule({
     const monthly = Number.parseFloat(instForm.monthlyAmount.replace(',', '.'));
     const paid = Number.parseInt(instForm.paidInstallments, 10) || 0;
     const total = Number.parseInt(instForm.totalInstallments, 10) || 1;
-    if (!instForm.name.trim() || !Number.isFinite(monthly) || monthly <= 0) return;
+    if (!instForm.name.trim() || !Number.isFinite(monthly) || monthly <= 0)
+      return;
 
     setFinance((prev) => ({
       ...prev,
@@ -405,7 +502,10 @@ export default function FinanceModule({
           name: subForm.name.trim(),
           amount,
           currency: subForm.currency,
-          billingDay: Math.max(1, Math.min(31, Number.parseInt(subForm.billingDay, 10) || 1)),
+          billingDay: Math.max(
+            1,
+            Math.min(31, Number.parseInt(subForm.billingDay, 10) || 1)
+          ),
           active: true,
         },
       ],
@@ -430,49 +530,13 @@ export default function FinanceModule({
     }));
   };
 
-  const handleAddAsset = (e) => {
-    e.preventDefault();
-    const amount = Number.parseFloat(assetForm.amount.replace(',', '.'));
-    if (!assetForm.name.trim() || !Number.isFinite(amount) || amount < 0) return;
-
-    setFinance((prev) => ({
-      ...prev,
-      assets: [
-        ...prev.assets,
-        {
-          id: createId('asset'),
-          name: assetForm.name.trim(),
-          type: assetForm.type.trim() || 'Cuenta',
-          amount,
-          currency: assetForm.currency,
-        },
-      ],
-    }));
-    setAssetForm({ name: '', type: 'Liquidez', amount: '', currency: 'USD' });
-    setShowAssetForm(false);
-  };
-
-  const handleSaveAssetEdit = (id) => {
-    const parsed = Number.parseFloat(editingAssetValue.replace(',', '.'));
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      setFinance((prev) => ({
-        ...prev,
-        assets: prev.assets.map((a) => (a.id === id ? { ...a, amount: parsed } : a)),
-      }));
-    }
-    setEditingAssetId(null);
-  };
-
-  const handleDeleteAsset = (id) => {
-    setFinance((prev) => ({
-      ...prev,
-      assets: prev.assets.filter((a) => a.id !== id),
-    }));
-  };
-
   const totalSubsARS = finance.subscriptions
     .filter((s) => s.active !== false)
     .reduce((sum, s) => sum + toARS(s.amount, s.currency), 0);
+
+  const activeRefMeta =
+    DOLAR_REFERENCE_OPTIONS.find((o) => o.id === usdReference) ||
+    DOLAR_REFERENCE_OPTIONS[0];
 
   return (
     <div className="space-y-5">
@@ -485,11 +549,11 @@ export default function FinanceModule({
           <p className="text-sm text-zinc-500 mt-0.5">{monthLabel}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Quick editable USD/ARS exchange rate */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Live USD Reference Pill */}
           {editingRate ? (
             <div className="flex items-center gap-1.5 rounded-xl border border-[#2D2D35] bg-[#0C0C0E] px-2.5 py-1.5">
-              <span className="text-xs text-zinc-400">USD/ARS</span>
+              <span className="text-xs text-zinc-400">Manual</span>
               <input
                 type="number"
                 inputMode="decimal"
@@ -512,23 +576,42 @@ export default function FinanceModule({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setRateDraft(String(finance.usdRate));
-                setEditingRate(true);
-              }}
-              className="flex items-center gap-2 rounded-xl border border-[#1C1C20] bg-[#0C0C0E] px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-[#2C2C34] hover:text-white cursor-pointer"
-              title="Tocá para editar la cotización USD/ARS"
-            >
-              <DollarSign className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="text-zinc-400">USD</span>
-              <span className="mono-num font-medium text-zinc-100">
-                {formatARS(finance.usdRate)}
-              </span>
-              <Pencil className="h-3 w-3 text-zinc-600" />
-            </button>
+            <div className="flex items-center rounded-xl border border-[#1C1C20] bg-[#0C0C0E] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowDolarPanel((v) => !v)}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                title="Ver cotizaciones 24/7 (MEP, Blue, Cripto, Oficial)"
+              >
+                <DollarSign className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="text-zinc-400">{activeRefMeta.short}</span>
+                <span className="mono-num font-medium text-zinc-100">
+                  {formatARS(effectiveUsdRate)}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRefreshDolar}
+                disabled={loadingDolar}
+                aria-label="Refrescar cotizaciones del dólar"
+                className="border-l border-[#1C1C20] px-2.5 py-2 text-zinc-500 hover:text-zinc-200 disabled:opacity-40 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loadingDolar ? 'animate-spin' : ''}`}
+                />
+              </button>
+            </div>
           )}
+
+          {/* Wallet Smart Importer Button */}
+          <button
+            type="button"
+            onClick={() => setShowWalletModal(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-[#24242C] bg-[#0C0C0E] px-3 py-2 text-xs font-medium text-zinc-200 hover:border-zinc-500 hover:text-white transition-colors cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5 text-sky-400" />
+            <span>Importar / Billeteras</span>
+          </button>
 
           {/* Primary action */}
           <button
@@ -541,6 +624,83 @@ export default function FinanceModule({
           </button>
         </div>
       </header>
+
+      {/* Live 24/7 DolarAPI Strip (collapsible or always quick-accessible) */}
+      {showDolarPanel && (
+        <section className="surface-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium text-zinc-200">
+                Cotización Dólar 24/7 en vivo (DolarAPI)
+              </p>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Tocá cuál usar como referencia para tu Patrimonio Neto
+                {dolarCache?.fetchedAt
+                  ? ` · Actualizado ${formatTimeHHMM(dolarCache.fetchedAt)}`
+                  : ''}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleSelectUsdReference('manual')}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
+                  usdReference === 'manual'
+                    ? 'border-white/40 bg-white text-black font-medium'
+                    : 'border-[#24242C] bg-[#121216] text-zinc-400 hover:text-white'
+                }`}
+              >
+                Override manual
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDolarPanel(false)}
+                className="rounded-lg p-1 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {DOLAR_REFERENCE_OPTIONS.filter((o) => o.id !== 'manual').map((opt) => {
+              const rateObj = dolarCache?.rates?.[opt.id];
+              const isSelected = usdReference === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleSelectUsdReference(opt.id)}
+                  className={`rounded-xl border p-3 text-left transition-all cursor-pointer ${
+                    isSelected
+                      ? 'border-emerald-500/40 bg-emerald-500/10'
+                      : 'border-[#1E1E24] bg-[#08080A] hover:border-[#2E2E38]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-200">
+                      {opt.label}
+                    </span>
+                    {isSelected && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    )}
+                  </div>
+                  <p className="mono-num text-base font-semibold text-white mt-1">
+                    {rateObj ? formatARS(rateObj.venta) : '—'}
+                  </p>
+                  <p className="mono-num text-[10px] text-zinc-500 mt-0.5">
+                    Compra: {rateObj ? formatARS(rateObj.compra) : '—'}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {dolarError && (
+            <p className="text-[11px] text-amber-400">{dolarError}</p>
+          )}
+        </section>
+      )}
 
       {/* Top Bento: 3 clean cards */}
       <section className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
@@ -579,7 +739,9 @@ export default function FinanceModule({
             <span className="text-xs font-medium text-zinc-400">
               Patrimonio estimado
             </span>
-            <PiggyBank className="h-4 w-4 text-zinc-600" />
+            <span className="text-[10px] text-zinc-500">
+              Ref. {activeRefMeta.short}
+            </span>
           </div>
           <div>
             <p className="mono-num text-2xl font-semibold tracking-tight text-white">
@@ -685,7 +847,7 @@ export default function FinanceModule({
           </div>
         </div>
 
-        <div className="h-[210px] w-full">
+        <div className="h-[205px] w-full">
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart
               data={paceSeries}
@@ -701,7 +863,11 @@ export default function FinanceModule({
                 dataKey="day"
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: '#52525b', fontSize: 11, fontFamily: 'var(--font-mono)' }}
+                tick={{
+                  fill: '#52525b',
+                  fontSize: 11,
+                  fontFamily: 'var(--font-mono)',
+                }}
                 interval="preserveStartEnd"
                 minTickGap={24}
               />
@@ -709,7 +875,11 @@ export default function FinanceModule({
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={formatCompactARS}
-                tick={{ fill: '#52525b', fontSize: 11, fontFamily: 'var(--font-mono)' }}
+                tick={{
+                  fill: '#52525b',
+                  fontSize: 11,
+                  fontFamily: 'var(--font-mono)',
+                }}
                 width={56}
               />
               <Tooltip
@@ -772,37 +942,68 @@ export default function FinanceModule({
         </div>
       </div>
 
-      {/* Sub-tab 1: Movimientos */}
+      {/* Sub-tab 1: Movimientos (with Category + Wallet filters) */}
       {subTab === 'movimientos' && (
-        <div className="space-y-4">
-          {/* Category filter pills */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            <button
-              type="button"
-              onClick={() => setCategoryFilter('all')}
-              className={`shrink-0 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-                categoryFilter === 'all'
-                  ? 'bg-white text-black font-medium'
-                  : 'border border-[#1C1C20] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              Todos
-            </button>
-            {Object.values(categories).map((cat) => (
+        <div className="space-y-3.5">
+          {/* Category + Wallet Filters */}
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               <button
-                key={cat.id}
                 type="button"
-                onClick={() => setCategoryFilter(cat.id)}
-                className={`shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
-                  categoryFilter === cat.id
-                    ? 'bg-[#1A1A20] text-white border border-[#2E2E38] font-medium'
+                onClick={() => setCategoryFilter('all')}
+                className={`shrink-0 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                  categoryFilter === 'all'
+                    ? 'bg-white text-black font-medium'
                     : 'border border-[#1C1C20] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${cat.accentDot}`} />
-                {cat.label}
+                Todas las categorías
               </button>
-            ))}
+              {Object.values(categories).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat.id)}
+                  className={`shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                    categoryFilter === cat.id
+                      ? 'bg-[#1A1A20] text-white border border-[#2E2E38] font-medium'
+                      : 'border border-[#1C1C20] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${cat.accentDot}`} />
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Wallet Filter Row */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => setWalletFilter('all')}
+                className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
+                  walletFilter === 'all'
+                    ? 'border border-[#2E2E38] bg-[#18181F] text-white font-medium'
+                    : 'border border-[#19191E] bg-[#08080A] text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                Todas las billeteras
+              </button>
+              {WALLET_OPTIONS.filter((w) => w.id !== 'otro').map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  onClick={() => setWalletFilter(w.id)}
+                  className={`shrink-0 rounded-lg border px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
+                    walletFilter === w.id
+                      ? `${w.badgeClass} font-medium`
+                      : 'border-[#19191E] bg-[#08080A] text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {groupedTransactions.length === 0 ? (
@@ -829,6 +1030,8 @@ export default function FinanceModule({
                         categories.otros ||
                         Object.values(categories)[0] ||
                         FINANCE_CATEGORIES.otros;
+                      const wMeta = tx.wallet ? getWalletMeta(tx.wallet) : null;
+
                       return (
                         <div
                           key={tx.id}
@@ -843,9 +1046,18 @@ export default function FinanceModule({
                               <p className="truncate text-sm font-medium text-zinc-100">
                                 {tx.description}
                               </p>
-                              <p className="text-xs text-zinc-500 mt-0.5">
-                                {cat.label}
-                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                <span className="text-xs text-zinc-500">
+                                  {cat.label}
+                                </span>
+                                {wMeta && (
+                                  <span
+                                    className={`rounded-md border px-1.5 py-0.2 text-[10px] ${wMeta.badgeClass}`}
+                                  >
+                                    {wMeta.short}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
 
@@ -1047,7 +1259,6 @@ export default function FinanceModule({
                     </div>
                   </div>
 
-                  {/* Minimalist progress bar */}
                   <div className="flex items-center gap-3">
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#1C1C22]">
                       <div
@@ -1212,173 +1423,21 @@ export default function FinanceModule({
         </div>
       )}
 
-      {/* Sub-tab 4: Ahorros e Inversiones */}
+      {/* Sub-tab 4: Real-time Portfolio Tracker */}
       {subTab === 'ahorros' && (
-        <div className="space-y-3.5">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-zinc-400">
-              Total patrimonio:{' '}
-              <span className="mono-num text-zinc-100 font-medium">
-                {formatARS(netWorthARS)}
-              </span>{' '}
-              <span className="mono-num text-zinc-500">
-                ({formatUSD(netWorthUSD, { showDecimals: false })})
-              </span>
-            </p>
-            <button
-              type="button"
-              onClick={() => setShowAssetForm((v) => !v)}
-              className="flex items-center gap-1.5 rounded-xl border border-[#24242A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-200 hover:bg-[#141418] cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Nueva cuenta
-            </button>
-          </div>
-
-          {showAssetForm && (
-            <form
-              onSubmit={handleAddAsset}
-              className="surface-card p-4 grid grid-cols-1 gap-3 sm:grid-cols-5"
-            >
-              <input
-                type="text"
-                placeholder="Cuenta o activo (ej. CEDEARs)"
-                value={assetForm.name}
-                onChange={(e) =>
-                  setAssetForm((p) => ({ ...p, name: e.target.value }))
-                }
-                required
-                className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-              />
-              <input
-                type="text"
-                placeholder="Tipo (ej. Inversión)"
-                value={assetForm.type}
-                onChange={(e) =>
-                  setAssetForm((p) => ({ ...p, type: e.target.value }))
-                }
-                className="rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-              />
-              <div className="flex gap-1.5">
-                <input
-                  type="number"
-                  step="any"
-                  inputMode="decimal"
-                  placeholder="Saldo"
-                  value={assetForm.amount}
-                  onChange={(e) =>
-                    setAssetForm((p) => ({ ...p, amount: e.target.value }))
-                  }
-                  required
-                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-                />
-                <select
-                  value={assetForm.currency}
-                  onChange={(e) =>
-                    setAssetForm((p) => ({ ...p, currency: e.target.value }))
-                  }
-                  className="rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-xs text-zinc-200 outline-none"
-                >
-                  <option value="USD">USD</option>
-                  <option value="ARS">ARS</option>
-                </select>
-              </div>
-              <button
-                type="submit"
-                className="rounded-xl bg-white px-3 py-2 text-sm font-medium text-black hover:opacity-90 cursor-pointer"
-              >
-                Agregar
-              </button>
-            </form>
-          )}
-
-          <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
-            {finance.assets.map((asset) => {
-              const isEditing = editingAssetId === asset.id;
-              return (
-                <div
-                  key={asset.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3.5"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="truncate text-sm font-medium text-zinc-100">
-                        {asset.name}
-                      </p>
-                      <span
-                        className={`mono-num rounded-md border px-1.5 py-0.5 text-[10px] ${
-                          asset.currency === 'USD'
-                            ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                            : 'border-zinc-700 bg-zinc-800/70 text-zinc-300'
-                        }`}
-                      >
-                        {asset.currency}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-500 mt-0.5">{asset.type}</p>
-                  </div>
-
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    {isEditing ? (
-                      <div className="flex items-center gap-1.5 rounded-lg border border-[#2D2D35] bg-[#141418] px-2 py-1">
-                        <input
-                          type="number"
-                          step="any"
-                          inputMode="decimal"
-                          value={editingAssetValue}
-                          onChange={(e) => setEditingAssetValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveAssetEdit(asset.id);
-                            if (e.key === 'Escape') setEditingAssetId(null);
-                          }}
-                          autoFocus
-                          className="mono-num w-24 bg-transparent text-sm text-white outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveAssetEdit(asset.id)}
-                          className="text-emerald-400 hover:text-emerald-300 cursor-pointer"
-                        >
-                          <Check className="h-4 w-4" />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingAssetId(asset.id);
-                          setEditingAssetValue(String(asset.amount));
-                        }}
-                        className="text-right group cursor-pointer"
-                        title="Tocá para actualizar saldo"
-                      >
-                        <p className="mono-num text-sm font-medium text-white group-hover:underline">
-                          {asset.currency === 'USD'
-                            ? formatUSD(asset.amount, { showDecimals: false })
-                            : formatARS(asset.amount)}
-                        </p>
-                        {asset.currency === 'USD' && (
-                          <p className="mono-num text-[11px] text-zinc-500">
-                            {formatARS(toARS(asset.amount, 'USD'))}
-                          </p>
-                        )}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteAsset(asset.id)}
-                      className="rounded-lg p-1.5 text-zinc-600 hover:bg-zinc-800/70 hover:text-rose-400 cursor-pointer"
-                      aria-label="Eliminar cuenta"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <PortfolioSection
+          assets={finance.assets}
+          onChangeAssets={(updater) =>
+            setFinance((prev) => ({
+              ...prev,
+              assets:
+                typeof updater === 'function' ? updater(prev.assets) : updater,
+            }))
+          }
+          usdRate={effectiveUsdRate}
+          cryptoPrices={cryptoPrices}
+          setCryptoPrices={setCryptoPrices}
+        />
       )}
 
       {/* Modal: Nuevo movimiento */}
@@ -1475,19 +1534,39 @@ export default function FinanceModule({
                     ))}
                   </select>
                 </div>
+
                 <div>
                   <label className="block text-xs text-zinc-400 mb-1.5">
-                    Fecha
+                    Billetera / Medio
                   </label>
-                  <input
-                    type="date"
-                    value={txForm.date}
+                  <select
+                    value={txForm.wallet}
                     onChange={(e) =>
-                      setTxForm((p) => ({ ...p, date: e.target.value }))
+                      setTxForm((p) => ({ ...p, wallet: e.target.value }))
                     }
-                    className="mono-num w-full rounded-xl border border-[#222228] bg-[#050507] px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
-                  />
+                    className="w-full rounded-xl border border-[#222228] bg-[#050507] px-3 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
+                  >
+                    {WALLET_OPTIONS.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1.5">
+                  Fecha
+                </label>
+                <input
+                  type="date"
+                  value={txForm.date}
+                  onChange={(e) =>
+                    setTxForm((p) => ({ ...p, date: e.target.value }))
+                  }
+                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#050507] px-3.5 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-400"
+                />
               </div>
 
               <button
@@ -1500,6 +1579,17 @@ export default function FinanceModule({
           </div>
         </div>
       )}
+
+      {/* Modal: Importar / Billeteras */}
+      <WalletImportModal
+        open={showWalletModal}
+        onClose={() => setShowWalletModal(false)}
+        categories={categories}
+        existingTransactions={finance.transactions}
+        onConfirmTransactions={handleConfirmWalletImports}
+        initialSharedText={incomingSharedText}
+        onConsumeSharedText={onConsumeSharedText}
+      />
     </div>
   );
 }

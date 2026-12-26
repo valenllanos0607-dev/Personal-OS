@@ -8,7 +8,11 @@ import {
   RotateCcw,
   Timer,
 } from 'lucide-react';
-import { ACTIVITY_OPTIONS } from '../data/initialData.js';
+import {
+  DEFAULT_TRAINING_TAXONOMY,
+  formatSessionTag,
+  getDaySessions,
+} from '../data/trainingTaxonomy.js';
 import {
   formatARS,
   formatFullDateAR,
@@ -33,7 +37,7 @@ export default function HomeModule({
   habits,
   onToggleHabitToday,
   trainingLogs,
-  activityOptions = ACTIVITY_OPTIONS,
+  trainingTaxonomy = DEFAULT_TRAINING_TAXONOMY,
   finance,
   planning,
   onNavigate,
@@ -80,9 +84,9 @@ export default function HomeModule({
     .filter((l) => typeof l.weight === 'number')
     .sort((a, b) => b.date.localeCompare(a.date))[0];
 
-  const todayActivities = (todayTraining?.activities || [])
-    .map((id) => activityOptions.find((opt) => opt.id === id)?.label)
-    .filter(Boolean);
+  const todayActivities = getDaySessions(todayTraining).map((s) =>
+    formatSessionTag(s, trainingTaxonomy)
+  );
 
   // Live connected summary: Finance & Planning
   const spentTodayARS = finance.transactions

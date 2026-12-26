@@ -8,7 +8,6 @@ import MindModule from './components/MindModule.jsx';
 import SettingsModule from './components/SettingsModule.jsx';
 import VoiceCopilot from './components/VoiceCopilot.jsx';
 import {
-  ACTIVITY_OPTIONS,
   FINANCE_CATEGORIES,
   MIND_CATEGORIES,
   createInitialFinance,
@@ -18,6 +17,10 @@ import {
   createInitialPlanning,
   createInitialTraining,
 } from './data/initialData.js';
+import {
+  DEFAULT_TRAINING_TAXONOMY,
+  getDaySessions,
+} from './data/trainingTaxonomy.js';
 import { createId, getTodayISO, useLocalStorage } from './utils/storage.js';
 
 const VALID_TABS = new Set([
@@ -36,7 +39,6 @@ export default function App() {
     'habitos'
   );
 
-  // Migrate legacy tab ids ('habitos' / 'planning') cleanly into 'foco'
   const activeTab = VALID_TABS.has(storedTab) ? storedTab : 'foco';
 
   useEffect(() => {
@@ -79,16 +81,16 @@ export default function App() {
     'pos_finance_categories_v1',
     () => FINANCE_CATEGORIES
   );
-  const [activityOptions, setActivityOptions] = useLocalStorage(
-    'pos_training_activities_v1',
-    () => ACTIVITY_OPTIONS
+  const [trainingTaxonomy, setTrainingTaxonomy] = useLocalStorage(
+    'pos_training_taxonomy_v1',
+    () => DEFAULT_TRAINING_TAXONOMY
   );
   const [mindCategories, setMindCategories] = useLocalStorage(
     'pos_mind_categories_v1',
     () => MIND_CATEGORIES
   );
 
-  // Persistent Deep Work Timer (stays running across tab changes)
+  // Persistent Deep Work Timer
   const [timer, setTimer] = useState({
     durationMinutes: 45,
     remainingSeconds: 45 * 60,
@@ -98,15 +100,17 @@ export default function App() {
 
   const [toast, setToast] = useState(null);
   const [incomingSharedFile, setIncomingSharedFile] = useState(null);
+  const [incomingSharedText, setIncomingSharedText] = useState('');
 
-  // Pick up files shared via PWA Web Share Target (Service Worker Cache) or Launch Queue
+  // Receive shared files (MacroFactor .xlsx/.csv) OR shared receipt text (Mercado Pago / Naranja X)
   useEffect(() => {
     let cancelled = false;
 
-    async function checkSharedFile() {
+    async function checkSharedContent() {
       try {
         if (typeof caches !== 'undefined') {
           const cache = await caches.open('personal-os-share-target-v1');
+
           const sharedResp = await cache.match('/Personal-OS/__shared_file__');
           if (sharedResp && !cancelled) {
             const blob = await sharedResp.blob();
@@ -122,14 +126,28 @@ export default function App() {
             setStoredTab('entreno');
             setToast(`Archivo "${filename}" recibido. Sincronizando...`);
           }
+
+          const sharedTextResp = await cache.match(
+            '/Personal-OS/__shared_text__'
+          );
+          if (sharedTextResp && !cancelled) {
+            const text = await sharedTextResp.text();
+            await cache.delete('/Personal-OS/__shared_text__');
+            if (text.trim()) {
+              setIncomingSharedText(text.trim());
+              setStoredTab('finanzas');
+              setToast('Comprobante recibido. Revisá y confirmá en Finanzas.');
+            }
+          }
         }
       } catch {
-        // Ignore cache access issues in restricted contexts
+        // Ignore restricted cache contexts
       }
 
       const params = new URLSearchParams(window.location.search);
-      if (params.has('shared')) {
+      if (params.has('shared') || params.has('shared_text')) {
         params.delete('shared');
+        params.delete('shared_text');
         const nextUrl =
           window.location.pathname +
           (params.toString() ? `?${params.toString()}` : '') +
@@ -138,7 +156,7 @@ export default function App() {
       }
     }
 
-    checkSharedFile();
+    checkSharedContent();
 
     if (typeof window !== 'undefined' && 'launchQueue' in window) {
       window.launchQueue.setConsumer(async (launchParams) => {
@@ -243,7 +261,6 @@ export default function App() {
     }));
   };
 
-  // Connected quick habit toggle from Home
   const handleToggleHabitToday = (habitId) => {
     const todayISO = getTodayISO();
     setHabits((prev) =>
@@ -263,7 +280,7 @@ export default function App() {
   // Full backup & reset handlers for Settings
   const handleExportFullBackup = () => ({
     app: 'Personal OS',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     data: {
       finance,
@@ -273,7 +290,7 @@ export default function App() {
       trainingLogs,
       mindNodes,
       financeCategories,
-      activityOptions,
+      trainingTaxonomy,
       mindCategories,
     },
   });
@@ -288,7 +305,8 @@ export default function App() {
     if (d.trainingLogs) setTrainingLogs(d.trainingLogs);
     if (Array.isArray(d.mindNodes)) setMindNodes(d.mindNodes);
     if (d.financeCategories) setFinanceCategories(d.financeCategories);
-    if (Array.isArray(d.activityOptions)) setActivityOptions(d.activityOptions);
+    if (Array.isArray(d.trainingTaxonomy))
+      setTrainingTaxonomy(d.trainingTaxonomy);
     if (d.mindCategories) setMindCategories(d.mindCategories);
     return true;
   };
@@ -301,7 +319,7 @@ export default function App() {
     setTrainingLogs(createInitialTraining());
     setMindNodes(createInitialMind());
     setFinanceCategories(FINANCE_CATEGORIES);
-    setActivityOptions(ACTIVITY_OPTIONS);
+    setTrainingTaxonomy(DEFAULT_TRAINING_TAXONOMY);
     setMindCategories(MIND_CATEGORIES);
   };
 
@@ -321,6 +339,7 @@ export default function App() {
             amount,
             currency: item.currency || 'ARS',
             category: item.category || 'otros',
+            wallet: item.wallet || 'mp',
             date: item.date || getTodayISO(),
           });
         }
@@ -358,25 +377,65 @@ export default function App() {
           const existing = next[date] || {
             date,
             weight: null,
-            activities: [],
             macrosHit: false,
-            durationMin: null,
-            rpe: null,
-            notes: '',
+            sessions: [],
           };
           const parsedWeight = Number.parseFloat(
             String(item.weight ?? '').replace(',', '.')
           );
-          const mergedActivities = Array.from(
-            new Set([...(existing.activities || []), ...(item.activities || [])])
-          );
+          const existingSessions = getDaySessions(existing);
+          const newSessions = (item.activities || []).map((act) => {
+            if (act === 'bjj') {
+              return {
+                id: createId('ses'),
+                categoryId: 'artes_marciales',
+                subcategoryId: 'bjj_nogi',
+                details: {},
+                durationMin: null,
+                rpe: null,
+                notes: '',
+              };
+            }
+            if (act === 'sparring') {
+              return {
+                id: createId('ses'),
+                categoryId: 'artes_marciales',
+                subcategoryId: 'sparring',
+                details: {},
+                durationMin: null,
+                rpe: null,
+                notes: '',
+              };
+            }
+            if (act === 'descanso') {
+              return {
+                id: createId('ses'),
+                categoryId: 'recuperacion',
+                subcategoryId: 'descanso_total',
+                details: {},
+                durationMin: null,
+                rpe: null,
+                notes: '',
+              };
+            }
+            return {
+              id: createId('ses'),
+              categoryId: 'gym',
+              subcategoryId: 'fuerza',
+              details: {},
+              durationMin: null,
+              rpe: null,
+              notes: '',
+            };
+          });
+
           next[date] = {
             ...existing,
             weight:
               Number.isFinite(parsedWeight) && parsedWeight >= 25
                 ? Number(parsedWeight.toFixed(1))
                 : existing.weight,
-            activities: mergedActivities,
+            sessions: [...existingSessions, ...newSessions],
             macrosHit: item.macrosHit ? true : existing.macrosHit,
           };
         }
@@ -420,7 +479,7 @@ export default function App() {
               habits={habits}
               onToggleHabitToday={handleToggleHabitToday}
               trainingLogs={trainingLogs}
-              activityOptions={activityOptions}
+              trainingTaxonomy={trainingTaxonomy}
               finance={finance}
               planning={planning}
               onNavigate={handleNavigate}
@@ -432,6 +491,8 @@ export default function App() {
               finance={finance}
               setFinance={setFinance}
               categories={financeCategories}
+              incomingSharedText={incomingSharedText}
+              onConsumeSharedText={() => setIncomingSharedText('')}
             />
           )}
 
@@ -450,7 +511,7 @@ export default function App() {
             <TrainingModule
               trainingLogs={trainingLogs}
               setTrainingLogs={setTrainingLogs}
-              activityOptions={activityOptions}
+              trainingTaxonomy={trainingTaxonomy}
               incomingSharedFile={incomingSharedFile}
               onConsumeSharedFile={() => setIncomingSharedFile(null)}
             />
@@ -470,8 +531,8 @@ export default function App() {
               setFinance={setFinance}
               financeCategories={financeCategories}
               setFinanceCategories={setFinanceCategories}
-              activityOptions={activityOptions}
-              setActivityOptions={setActivityOptions}
+              trainingTaxonomy={trainingTaxonomy}
+              setTrainingTaxonomy={setTrainingTaxonomy}
               trainingLogs={trainingLogs}
               setTrainingLogs={setTrainingLogs}
               mindCategories={mindCategories}
@@ -495,7 +556,6 @@ export default function App() {
       <VoiceCopilot
         onConfirmItems={handleConfirmVoiceItems}
         financeCategories={financeCategories}
-        activityOptions={activityOptions}
       />
     </div>
   );

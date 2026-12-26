@@ -35,6 +35,12 @@ import {
   guessAccentIdFromClasses,
 } from '../data/customizationOptions.js';
 import {
+  DEFAULT_TRAINING_TAXONOMY,
+  findTaxonomyCategory,
+  formatSessionTag,
+  getDaySessions,
+} from '../data/trainingTaxonomy.js';
+import {
   createId,
   downloadFile,
   formatDateHeading,
@@ -74,8 +80,8 @@ export default function SettingsModule({
   setFinance,
   financeCategories,
   setFinanceCategories,
-  activityOptions,
-  setActivityOptions,
+  trainingTaxonomy = DEFAULT_TRAINING_TAXONOMY,
+  setTrainingTaxonomy,
   trainingLogs,
   setTrainingLogs,
   mindCategories,
@@ -87,11 +93,9 @@ export default function SettingsModule({
   const [section, setSection] = useState('entreno');
   const [feedback, setFeedback] = useState(null);
 
-  // --- Training: Disciplines ---
-  const [newActLabel, setNewActLabel] = useState('');
-  const [newActColor, setNewActColor] = useState('emerald');
-  const [editingActId, setEditingActId] = useState(null);
-  const [editingActDraft, setEditingActDraft] = useState({ label: '', color: 'sky' });
+  // --- Training: 2-Level Hierarchy Editor ---
+  const [newSubDrafts, setNewSubDrafts] = useState({});
+  const [newMainCat, setNewMainCat] = useState({ label: '', color: 'violet' });
 
   // --- Training: Days & Sessions Editor ---
   const [editingDayDate, setEditingDayDate] = useState(null);
@@ -99,15 +103,12 @@ export default function SettingsModule({
   const [dayDraft, setDayDraft] = useState({
     date: getTodayISO(),
     weight: '',
-    activities: [],
-    durationMin: '',
-    rpe: '',
     macrosHit: false,
     calories: '',
     protein: '',
     carbs: '',
     fat: '',
-    notes: '',
+    sessions: [],
   });
 
   // --- Finance Categories ---
@@ -149,50 +150,75 @@ export default function SettingsModule({
   }, [trainingLogs]);
 
   // ========================================================
-  // 1. TRAINING DISCIPLINES & DAYS HANDLERS
+  // 1. TRAINING 2-LEVEL TAXONOMY & DAYS HANDLERS
   // ========================================================
-  const handleAddActivity = (e) => {
+  const handleAddMainTrainingCategory = (e) => {
     e.preventDefault();
-    const label = newActLabel.trim();
+    const label = newMainCat.label.trim();
     if (!label) return;
-    const acc = getAccentById(newActColor);
-    setActivityOptions((prev) => [
+    const acc = getAccentById(newMainCat.color);
+    setTrainingTaxonomy((prev) => [
       ...prev,
       {
-        id: createId('act'),
+        id: createId('tcat'),
         label,
-        accent: acc.chipClass,
+        color: acc.id,
+        chipClass: acc.chipClass,
+        badgeClass: acc.badgeClass,
+        dotClass: acc.dotClass,
+        subcategories: [
+          { id: createId('tsub'), label: 'Sesión general', contextType: 'none' },
+        ],
       },
     ]);
-    setNewActLabel('');
-    showNotice(`Disciplina "${label}" agregada.`);
+    setNewMainCat({ label: '', color: 'violet' });
+    showNotice(`Categoría "${label}" agregada.`);
   };
 
-  const startEditActivity = (act) => {
-    setEditingActId(act.id);
-    setEditingActDraft({
-      label: act.label,
-      color: guessAccentIdFromClasses(act.accent),
-    });
+  const handleDeleteMainTrainingCategory = (catId) => {
+    if (trainingTaxonomy.length <= 1) return;
+    setTrainingTaxonomy((prev) => prev.filter((c) => c.id !== catId));
+    showNotice('Categoría de entreno eliminada.');
   };
 
-  const saveEditActivity = (id) => {
-    const label = editingActDraft.label.trim();
+  const handleAddSubcategory = (catId, e) => {
+    e.preventDefault();
+    const draft = newSubDrafts[catId] || { label: '', contextType: 'none' };
+    const label = (draft.label || '').trim();
     if (!label) return;
-    const acc = getAccentById(editingActDraft.color);
-    setActivityOptions((prev) =>
-      prev.map((a) =>
-        a.id === id ? { ...a, label, accent: acc.chipClass } : a
+    setTrainingTaxonomy((prev) =>
+      prev.map((c) =>
+        c.id === catId
+          ? {
+              ...c,
+              subcategories: [
+                ...(c.subcategories || []),
+                {
+                  id: createId('tsub'),
+                  label,
+                  contextType: draft.contextType || 'none',
+                },
+              ],
+            }
+          : c
       )
     );
-    setEditingActId(null);
-    showNotice('Disciplina actualizada.');
+    setNewSubDrafts((p) => ({ ...p, [catId]: { label: '', contextType: 'none' } }));
+    showNotice(`Subcategoría "${label}" agregada.`);
   };
 
-  const handleDeleteActivity = (id) => {
-    if (activityOptions.length <= 1) return;
-    setActivityOptions((prev) => prev.filter((a) => a.id !== id));
-    showNotice('Disciplina eliminada.');
+  const handleDeleteSubcategory = (catId, subId) => {
+    setTrainingTaxonomy((prev) =>
+      prev.map((c) => {
+        if (c.id !== catId) return c;
+        if ((c.subcategories || []).length <= 1) return c;
+        return {
+          ...c,
+          subcategories: c.subcategories.filter((s) => s.id !== subId),
+        };
+      })
+    );
+    showNotice('Subcategoría eliminada.');
   };
 
   const openDayEditor = (dateISO) => {
@@ -204,24 +230,48 @@ export default function SettingsModule({
         existing && typeof existing.weight === 'number'
           ? String(existing.weight)
           : '',
-      activities: existing?.activities || [],
-      durationMin: existing?.durationMin ? String(existing.durationMin) : '',
-      rpe: existing?.rpe ? String(existing.rpe) : '',
       macrosHit: Boolean(existing?.macrosHit),
       calories: existing?.calories ? String(existing.calories) : '',
       protein: existing?.protein ? String(existing.protein) : '',
       carbs: existing?.carbs ? String(existing.carbs) : '',
       fat: existing?.fat ? String(existing.fat) : '',
-      notes: existing?.notes || '',
+      sessions: getDaySessions(existing),
     });
   };
 
-  const toggleDraftActivity = (actId) => {
+  const updateDraftSession = (sessionId, patch) => {
     setDayDraft((prev) => ({
       ...prev,
-      activities: prev.activities.includes(actId)
-        ? prev.activities.filter((id) => id !== actId)
-        : [...prev.activities, actId],
+      sessions: prev.sessions.map((s) =>
+        s.id === sessionId ? { ...s, ...patch } : s
+      ),
+    }));
+  };
+
+  const addDraftSession = () => {
+    const firstCat = trainingTaxonomy[0] || DEFAULT_TRAINING_TAXONOMY[0];
+    const firstSub = firstCat?.subcategories?.[0];
+    setDayDraft((prev) => ({
+      ...prev,
+      sessions: [
+        ...prev.sessions,
+        {
+          id: createId('ses'),
+          categoryId: firstCat.id,
+          subcategoryId: firstSub?.id || '',
+          details: {},
+          durationMin: 60,
+          rpe: 7,
+          notes: '',
+        },
+      ],
+    }));
+  };
+
+  const removeDraftSession = (sessionId) => {
+    setDayDraft((prev) => ({
+      ...prev,
+      sessions: prev.sessions.filter((s) => s.id !== sessionId),
     }));
   };
 
@@ -231,8 +281,6 @@ export default function SettingsModule({
     if (!targetDate) return;
 
     const parsedWeight = Number.parseFloat(dayDraft.weight.replace(',', '.'));
-    const parsedDur = Number.parseInt(dayDraft.durationMin, 10);
-    const parsedRpe = Number.parseInt(dayDraft.rpe, 10);
     const parsedCal = Number.parseInt(dayDraft.calories, 10);
     const parsedProt = Number.parseInt(dayDraft.protein, 10);
     const parsedCarbs = Number.parseInt(dayDraft.carbs, 10);
@@ -240,7 +288,6 @@ export default function SettingsModule({
 
     setTrainingLogs((prev) => {
       const next = { ...prev };
-      // If user changed the date while editing an existing entry, move it cleanly
       if (editingDayDate && editingDayDate !== targetDate) {
         delete next[editingDayDate];
       }
@@ -250,13 +297,6 @@ export default function SettingsModule({
         weight:
           Number.isFinite(parsedWeight) && parsedWeight >= 25 && parsedWeight <= 300
             ? Number(parsedWeight.toFixed(1))
-            : null,
-        activities: dayDraft.activities,
-        durationMin:
-          Number.isFinite(parsedDur) && parsedDur > 0 ? parsedDur : null,
-        rpe:
-          Number.isFinite(parsedRpe) && parsedRpe >= 1 && parsedRpe <= 10
-            ? parsedRpe
             : null,
         macrosHit: dayDraft.macrosHit,
         calories:
@@ -268,7 +308,7 @@ export default function SettingsModule({
             ? parsedCarbs
             : undefined,
         fat: Number.isFinite(parsedFat) && parsedFat >= 0 ? parsedFat : undefined,
-        notes: dayDraft.notes.trim(),
+        sessions: dayDraft.sessions,
       };
       return next;
     });
@@ -493,126 +533,145 @@ export default function SettingsModule({
       </div>
 
       {/* ======================================================= */}
-      {/* TAB 1: ENTRENO (Disciplines + Edit Any Day / Session)   */}
+      {/* TAB 1: ENTRENO (2-Level Hierarchy + Edit Any Day)       */}
       {/* ======================================================= */}
       {section === 'entreno' && (
         <div className="space-y-5">
-          {/* Disciplines manager */}
+          {/* 2-Level Training Taxonomy Manager */}
           <section className="surface-card p-5 space-y-4">
             <div>
               <h2 className="text-sm font-medium text-zinc-100">
-                Disciplinas y tipos de entreno
+                Categorías y subcategorías de Entreno (2 niveles)
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Personalizá los chips rápidos que aparecen en Entreno, Home y
-                Copiloto de voz
+                Agregá o quitá disciplinas dentro de Artes Marciales, Gym o
+                Recuperación
               </p>
             </div>
 
-            <div className="space-y-2">
-              {activityOptions.map((act) => {
-                const isEditing = editingActId === act.id;
+            <div className="space-y-3">
+              {trainingTaxonomy.map((cat) => {
+                const subDraft = newSubDrafts[cat.id] || {
+                  label: '',
+                  contextType: 'none',
+                };
                 return (
                   <div
-                    key={act.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#19191E] bg-[#08080A] px-3.5 py-2.5"
+                    key={cat.id}
+                    className="rounded-xl border border-[#1C1C22] bg-[#08080A] p-3.5 space-y-3"
                   >
-                    {isEditing ? (
-                      <div className="flex flex-wrap items-center gap-2 flex-1">
-                        <input
-                          type="text"
-                          value={editingActDraft.label}
-                          onChange={(e) =>
-                            setEditingActDraft((p) => ({
-                              ...p,
-                              label: e.target.value,
-                            }))
-                          }
-                          className="flex-1 min-w-[140px] rounded-lg border border-[#2A2A34] bg-[#0F0F13] px-2.5 py-1.5 text-base sm:text-xs text-white outline-none"
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1 text-xs font-medium ${cat.badgeClass}`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${cat.dotClass}`}
                         />
-                        <div className="flex items-center gap-1">
-                          {ACCENT_PALETTE.slice(0, 7).map((col) => (
+                        {cat.label}
+                      </span>
+                      {trainingTaxonomy.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMainTrainingCategory(cat.id)}
+                          className="rounded-lg p-1 text-zinc-600 hover:text-rose-400 cursor-pointer"
+                          aria-label="Eliminar categoría principal"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Subcategory chips */}
+                    <div className="flex flex-wrap gap-1.5">
+                      {(cat.subcategories || []).map((sub) => (
+                        <span
+                          key={sub.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#24242C] bg-[#111115] px-2.5 py-1 text-xs text-zinc-200"
+                        >
+                          <span>{sub.label}</span>
+                          {(cat.subcategories || []).length > 1 && (
                             <button
-                              key={col.id}
                               type="button"
                               onClick={() =>
-                                setEditingActDraft((p) => ({
-                                  ...p,
-                                  color: col.id,
-                                }))
+                                handleDeleteSubcategory(cat.id, sub.id)
                               }
-                              className={`h-5 w-5 rounded-full ${col.dotClass} transition-transform cursor-pointer ${
-                                editingActDraft.color === col.id
-                                  ? 'ring-2 ring-white ring-offset-2 ring-offset-[#08080A] scale-110'
-                                  : 'opacity-50 hover:opacity-90'
-                              }`}
-                              aria-label={col.label}
-                            />
-                          ))}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => saveEditActivity(act.id)}
-                          className="rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-black cursor-pointer"
-                        >
-                          Guardar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingActId(null)}
-                          className="rounded-lg p-1 text-zinc-500 hover:text-zinc-200 cursor-pointer"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <span
-                          className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-medium ${act.accent}`}
-                        >
-                          {act.label}
-                        </span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEditActivity(act)}
-                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
-                            aria-label="Editar disciplina"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          {activityOptions.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteActivity(act.id)}
-                              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 cursor-pointer"
-                              aria-label="Eliminar disciplina"
+                              className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                              aria-label={`Quitar ${sub.label}`}
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <X className="h-3 w-3" />
                             </button>
                           )}
-                        </div>
-                      </>
-                    )}
+                        </span>
+                      ))}
+                    </div>
+
+                    {/* Add subcategory inline */}
+                    <form
+                      onSubmit={(e) => handleAddSubcategory(cat.id, e)}
+                      className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-1"
+                    >
+                      <input
+                        type="text"
+                        placeholder={`Nueva subcategoría en ${cat.label}...`}
+                        value={subDraft.label}
+                        onChange={(e) =>
+                          setNewSubDrafts((p) => ({
+                            ...p,
+                            [cat.id]: { ...subDraft, label: e.target.value },
+                          }))
+                        }
+                        className="flex-1 min-w-[160px] rounded-lg border border-[#22222A] bg-[#0C0C0E] px-2.5 py-1.5 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                      />
+                      <select
+                        value={subDraft.contextType}
+                        onChange={(e) =>
+                          setNewSubDrafts((p) => ({
+                            ...p,
+                            [cat.id]: {
+                              ...subDraft,
+                              contextType: e.target.value,
+                            },
+                          }))
+                        }
+                        className="rounded-lg border border-[#22222A] bg-[#0C0C0E] px-2 py-1.5 text-xs text-zinc-300 outline-none"
+                      >
+                        <option value="none">Campos: Estándar</option>
+                        <option value="strength">Campos: Fuerza</option>
+                        <option value="power">Campos: Potencia</option>
+                        <option value="cardio">Campos: Cardio (Z1-Z5)</option>
+                        <option value="endurance">Campos: Resistencia</option>
+                      </select>
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+                      >
+                        + Agregar
+                      </button>
+                    </form>
                   </div>
                 );
               })}
             </div>
 
+            {/* Add new Main Category */}
             <form
-              onSubmit={handleAddActivity}
+              onSubmit={handleAddMainTrainingCategory}
               className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-2 border-t border-[#17171C]"
             >
               <input
                 type="text"
-                placeholder="Nueva disciplina (ej. Running, Boxeo, Natación...)"
-                value={newActLabel}
-                onChange={(e) => setNewActLabel(e.target.value)}
+                placeholder="Nueva categoría principal (ej. Deportes de equipo)..."
+                value={newMainCat.label}
+                onChange={(e) =>
+                  setNewMainCat((p) => ({ ...p, label: e.target.value }))
+                }
                 className="flex-1 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
               />
               <select
-                value={newActColor}
-                onChange={(e) => setNewActColor(e.target.value)}
+                value={newMainCat.color}
+                onChange={(e) =>
+                  setNewMainCat((p) => ({ ...p, color: e.target.value }))
+                }
                 className="rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-zinc-200 outline-none"
               >
                 {ACCENT_PALETTE.map((c) => (
@@ -626,21 +685,21 @@ export default function SettingsModule({
                 className="flex items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Agregar</span>
+                <span>Nueva categoría</span>
               </button>
             </form>
           </section>
 
-          {/* Training Days & Session Details Editor */}
+          {/* Training Days & Multi-Session Editor */}
           <section className="surface-card p-5 space-y-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="text-sm font-medium text-zinc-100">
-                  Editar días de entreno y registros
+                  Editar días de entreno y turnos
                 </h2>
                 <p className="text-xs text-zinc-500 mt-0.5">
-                  Corregí cualquier fecha, peso, disciplina, RPE, duración o lo
-                  que hiciste ese día
+                  Corregí cualquier fecha, peso, sesiones, duración, RPE o notas
+                  técnicas
                 </p>
               </div>
 
@@ -662,7 +721,6 @@ export default function SettingsModule({
               </div>
             </div>
 
-            {/* Active Day Editor Form */}
             {editingDayDate && (
               <form
                 onSubmit={handleSaveDay}
@@ -684,7 +742,7 @@ export default function SettingsModule({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 items-end">
                   <div>
                     <label className="block text-[11px] text-zinc-500 mb-1">
                       Fecha
@@ -714,99 +772,140 @@ export default function SettingsModule({
                       className="mono-num w-full rounded-xl border border-[#222228] bg-[#0C0C0E] px-2.5 py-2 text-xs text-white outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-zinc-500 mb-1">
-                      Duración (min)
-                    </label>
-                    <input
-                      type="number"
-                      inputMode="numeric"
-                      placeholder="60"
-                      value={dayDraft.durationMin}
-                      onChange={(e) =>
-                        setDayDraft((p) => ({
-                          ...p,
-                          durationMin: e.target.value,
-                        }))
-                      }
-                      className="mono-num w-full rounded-xl border border-[#222228] bg-[#0C0C0E] px-2.5 py-2 text-xs text-white outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-zinc-500 mb-1">
-                      RPE (1–10)
-                    </label>
-                    <select
-                      value={dayDraft.rpe}
-                      onChange={(e) =>
-                        setDayDraft((p) => ({ ...p, rpe: e.target.value }))
-                      }
-                      className="mono-num w-full rounded-xl border border-[#222228] bg-[#0C0C0E] px-2.5 py-2 text-xs text-white outline-none"
-                    >
-                      <option value="">Sin RPE</option>
-                      {RPE_OPTIONS.map((n) => (
-                        <option key={n} value={n}>
-                          RPE {n}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDayDraft((p) => ({ ...p, macrosHit: !p.macrosHit }))
+                    }
+                    className={`rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
+                      dayDraft.macrosHit
+                        ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                        : 'border-[#222228] bg-[#0C0C0E] text-zinc-500'
+                    }`}
+                  >
+                    Macros: {dayDraft.macrosHit ? 'Cumplidos' : 'No'}
+                  </button>
                 </div>
 
-                {/* Disciplines chips */}
-                <div className="space-y-1.5">
-                  <label className="block text-[11px] text-zinc-500">
-                    Disciplinas realizadas
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {activityOptions.map((opt) => {
-                      const active = dayDraft.activities.includes(opt.id);
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => toggleDraftActivity(opt.id)}
-                          className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
-                            active
-                              ? opt.accent
-                              : 'border-[#222228] bg-[#0C0C0E] text-zinc-500 hover:text-zinc-200'
-                          }`}
-                        >
-                          {active && <Check className="h-3 w-3" />}
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
+                {/* Sessions list for this day */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-zinc-400">
+                      Sesiones del día ({dayDraft.sessions.length})
+                    </span>
                     <button
                       type="button"
-                      onClick={() =>
-                        setDayDraft((p) => ({ ...p, macrosHit: !p.macrosHit }))
-                      }
-                      className={`ml-auto rounded-lg border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
-                        dayDraft.macrosHit
-                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
-                          : 'border-[#222228] bg-[#0C0C0E] text-zinc-500'
-                      }`}
+                      onClick={addDraftSession}
+                      className="text-xs text-zinc-200 hover:text-white underline underline-offset-2 cursor-pointer"
                     >
-                      Macros: {dayDraft.macrosHit ? 'Cumplidos' : 'No'}
+                      + Agregar turno
                     </button>
                   </div>
-                </div>
 
-                {/* Notes */}
-                <div className="space-y-1.5">
-                  <label className="block text-[11px] text-zinc-500">
-                    ¿Qué hiciste específicamente?
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={dayDraft.notes}
-                    onChange={(e) =>
-                      setDayDraft((p) => ({ ...p, notes: e.target.value }))
-                    }
-                    placeholder="Ejercicios, cargas, rounds, técnicas o foco del día..."
-                    className="w-full resize-none rounded-xl border border-[#222228] bg-[#0C0C0E] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-                  />
+                  {dayDraft.sessions.map((ses) => {
+                    const cat = findTaxonomyCategory(
+                      trainingTaxonomy,
+                      ses.categoryId
+                    );
+                    return (
+                      <div
+                        key={ses.id}
+                        className="rounded-xl border border-[#1E1E26] bg-[#0C0C0E] p-3 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
+                          <select
+                            value={ses.categoryId}
+                            onChange={(e) => {
+                              const nextCat = findTaxonomyCategory(
+                                trainingTaxonomy,
+                                e.target.value
+                              );
+                              updateDraftSession(ses.id, {
+                                categoryId: e.target.value,
+                                subcategoryId:
+                                  nextCat?.subcategories?.[0]?.id || '',
+                                details: {},
+                              });
+                            }}
+                            className="sm:col-span-4 rounded-lg border border-[#22222A] bg-[#070709] px-2 py-1.5 text-xs text-white outline-none"
+                          >
+                            {trainingTaxonomy.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            value={ses.subcategoryId}
+                            onChange={(e) =>
+                              updateDraftSession(ses.id, {
+                                subcategoryId: e.target.value,
+                              })
+                            }
+                            className="sm:col-span-4 rounded-lg border border-[#22222A] bg-[#070709] px-2 py-1.5 text-xs text-white outline-none"
+                          >
+                            {(cat?.subcategories || []).map((sub) => (
+                              <option key={sub.id} value={sub.id}>
+                                {sub.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          <input
+                            type="number"
+                            placeholder="Min"
+                            value={ses.durationMin ?? ''}
+                            onChange={(e) =>
+                              updateDraftSession(ses.id, {
+                                durationMin:
+                                  Number.parseInt(e.target.value, 10) || null,
+                              })
+                            }
+                            className="mono-num sm:col-span-2 rounded-lg border border-[#22222A] bg-[#070709] px-2 py-1.5 text-xs text-white outline-none"
+                          />
+
+                          <div className="sm:col-span-2 flex items-center gap-1">
+                            <select
+                              value={ses.rpe ?? ''}
+                              onChange={(e) =>
+                                updateDraftSession(ses.id, {
+                                  rpe: e.target.value
+                                    ? Number(e.target.value)
+                                    : null,
+                                })
+                              }
+                              className="mono-num flex-1 rounded-lg border border-[#22222A] bg-[#070709] px-1.5 py-1.5 text-xs text-white outline-none"
+                            >
+                              <option value="">RPE</option>
+                              {RPE_OPTIONS.map((n) => (
+                                <option key={n} value={n}>
+                                  {n}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => removeDraftSession(ses.id)}
+                              className="rounded-lg p-1 text-zinc-600 hover:text-rose-400 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <textarea
+                          rows={2}
+                          value={ses.notes || ''}
+                          onChange={(e) =>
+                            updateDraftSession(ses.id, { notes: e.target.value })
+                          }
+                          placeholder="¿Qué hiciste específicamente?"
+                          className="w-full resize-none rounded-lg border border-[#1E1E24] bg-[#070709] px-2.5 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 outline-none"
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {/* Optional nutrition numbers */}
@@ -875,15 +974,13 @@ export default function SettingsModule({
                 </div>
               ) : (
                 sortedTrainingDays.map((log) => {
-                  const acts = (log.activities || [])
-                    .map((id) => activityOptions.find((o) => o.id === id)?.label)
-                    .filter(Boolean);
+                  const sessions = getDaySessions(log);
                   return (
                     <div
                       key={log.date}
                       className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-[#101014]"
                     >
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="mono-num text-xs font-medium text-zinc-200">
                             {log.date}
@@ -893,22 +990,15 @@ export default function SettingsModule({
                               {String(log.weight).replace('.', ',')} kg
                             </span>
                           )}
-                          {acts.length > 0 && (
-                            <span className="text-xs text-zinc-400">
-                              · {acts.join(', ')}
+                          {sessions.map((s) => (
+                            <span
+                              key={s.id}
+                              className="rounded-md border border-[#24242C] bg-[#121216] px-1.5 py-0.5 text-[10px] text-zinc-300"
+                            >
+                              {formatSessionTag(s, trainingTaxonomy)}
                             </span>
-                          )}
-                          {log.rpe && (
-                            <span className="mono-num text-[11px] text-zinc-500">
-                              · RPE {log.rpe}
-                            </span>
-                          )}
+                          ))}
                         </div>
-                        {log.notes && (
-                          <p className="truncate text-xs text-zinc-500 mt-0.5">
-                            {log.notes}
-                          </p>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">

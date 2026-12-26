@@ -1,5 +1,6 @@
 const SHARE_CACHE_NAME = 'personal-os-share-target-v1';
 const SHARED_FILE_KEY = '/Personal-OS/__shared_file__';
+const SHARED_TEXT_KEY = '/Personal-OS/__shared_text__';
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
@@ -16,10 +17,11 @@ self.addEventListener('fetch', (event) => {
             ...formData.getAll('files'),
           ].filter((entry) => entry && typeof entry.arrayBuffer === 'function');
 
+          const cache = await caches.open(SHARE_CACHE_NAME);
+
           if (candidates.length > 0) {
             const file = candidates[0];
             const buffer = await file.arrayBuffer();
-            const cache = await caches.open(SHARE_CACHE_NAME);
             await cache.put(
               SHARED_FILE_KEY,
               new Response(buffer, {
@@ -31,12 +33,29 @@ self.addEventListener('fetch', (event) => {
                 },
               })
             );
+            return Response.redirect('/Personal-OS/?shared=1', 303);
+          }
+
+          // Fallback: shared receipt text (e.g., Mercado Pago / Naranja X notification/receipt)
+          const title = String(formData.get('title') || '').trim();
+          const text = String(formData.get('text') || '').trim();
+          const sharedUrl = String(formData.get('url') || '').trim();
+          const combined = [title, text, sharedUrl].filter(Boolean).join('\n');
+
+          if (combined) {
+            await cache.put(
+              SHARED_TEXT_KEY,
+              new Response(combined, {
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              })
+            );
+            return Response.redirect('/Personal-OS/?shared_text=1', 303);
           }
         } catch (err) {
-          console.error('[Personal OS] Error al recibir archivo compartido:', err);
+          console.error('[Personal OS] Error al recibir contenido compartido:', err);
         }
 
-        return Response.redirect('/Personal-OS/?shared=1', 303);
+        return Response.redirect('/Personal-OS/', 303);
       })()
     );
   }
