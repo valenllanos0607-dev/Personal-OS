@@ -26,6 +26,7 @@ export const SYNCED_STORE_KEYS = [
   'pos_training_taxonomy_v1',
   'pos_mind_categories_v1',
   'pos_obsidian_positions_v1',
+  'pos_market_quotes_v1',
 ];
 
 export function readLocalKeyTimestamps() {

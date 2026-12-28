@@ -20,6 +20,8 @@ import {
 
 export const ASSET_TYPE_HEX = {
   cedear: '#A3E635', // lime-400
+  accion_usa: '#38BDF8', // sky-400
+  accion_ar: '#60A5FA', // blue-400
   bonos: '#2DD4BF', // teal-400
   corporativos: '#818CF8', // indigo-400
   letras: '#FB923C', // orange-400

@@ -66,6 +66,7 @@ import {
   toLocalISO,
   useLocalStorage,
 } from './utils/storage.js';
+import { createEmptyQuoteCache } from './utils/marketEngine.js';
 
 const VALID_TABS = new Set([
   'home',
@@ -224,6 +225,10 @@ export default function App() {
   const [obsidianNodePositions, setObsidianNodePositions] = useLocalStorage(
     'pos_obsidian_positions_v1',
     () => ({})
+  );
+  const [marketQuotes, setMarketQuotes] = useLocalStorage(
+    'pos_market_quotes_v1',
+    createEmptyQuoteCache
   );
   const [obsidianMeta, setObsidianMeta] = useLocalStorage(
     'pos_obsidian_meta_v1',
@@ -1128,6 +1133,7 @@ export default function App() {
     pos_training_taxonomy_v1: trainingTaxonomy,
     pos_mind_categories_v1: mindCategories,
     pos_obsidian_positions_v1: obsidianNodePositions,
+    pos_market_quotes_v1: marketQuotes,
   };
 
   const storeSettersByKey = {
@@ -1149,6 +1155,7 @@ export default function App() {
     pos_training_taxonomy_v1: setTrainingTaxonomy,
     pos_mind_categories_v1: setMindCategories,
     pos_obsidian_positions_v1: setObsidianNodePositions,
+    pos_market_quotes_v1: setMarketQuotes,
   };
 
   const applySupabaseRowsLocally = (toApplyLocally) => {
@@ -1774,6 +1781,9 @@ export default function App() {
               categories={financeCategories}
               paymentMethods={paymentMethods}
               setPaymentMethods={setPaymentMethods}
+              marketQuotes={marketQuotes}
+              setMarketQuotes={setMarketQuotes}
+              onOpenFinanceSettings={() => handleNavigate('ajustes', 'finanzas')}
               incomingSharedText={incomingSharedText}
               onConsumeSharedText={() => setIncomingSharedText('')}
               incomingSharedImage={incomingSharedImage}

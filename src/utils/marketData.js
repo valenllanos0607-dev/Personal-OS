@@ -4,6 +4,7 @@ const CRYPTO_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min cache to respect CoinGecko r
 
 export const DOLAR_REFERENCE_OPTIONS = [
   { id: 'mep', apiCasa: 'bolsa', label: 'Dólar MEP', short: 'MEP' },
+  { id: 'ccl', apiCasa: 'contadoconliqui', label: 'Dólar CCL', short: 'CCL' },
   { id: 'blue', apiCasa: 'blue', label: 'Dólar Blue', short: 'Blue' },
   { id: 'cripto', apiCasa: 'cripto', label: 'Dólar Cripto', short: 'Cripto' },
   { id: 'oficial', apiCasa: 'oficial', label: 'Dólar Oficial', short: 'Oficial' },

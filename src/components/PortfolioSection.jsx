@@ -6,6 +6,8 @@ import {
   ChevronUp,
   Coins,
   FileText,
+  Globe,
+  KeyRound,
   Landmark,
   Pencil,
   Percent,
@@ -28,11 +30,15 @@ import {
 } from 'recharts';
 import {
   CRYPTO_SYMBOL_TO_COINGECKO,
-  fetchLiveCryptoPrices,
   formatTimeHHMM,
-  readCryptoCache,
   resolveCoinGeckoId,
 } from '../utils/marketData.js';
+import {
+  getArgentinaMarketStatus,
+  normalizeUsTicker,
+  resolveAssetLiveQuote,
+  suggestCedearRatio,
+} from '../utils/marketEngine.js';
 import {
   createId,
   formatARS,
@@ -48,11 +54,31 @@ export const ASSET_TYPES = {
   cedear: {
     id: 'cedear',
     label: 'Cedears',
-    fullLabel: 'CEDEARs / Acciones',
+    fullLabel: 'CEDEARs',
     barClass: 'bg-lime-400',
     accentBorderLeft: 'border-l-lime-400',
     dotClass: 'bg-lime-400',
     badgeClass: 'border-lime-500/25 bg-lime-500/10 text-lime-300',
+    icon: TrendingUp,
+  },
+  accion_usa: {
+    id: 'accion_usa',
+    label: 'Acciones USA / ETFs',
+    fullLabel: 'Acciones USA / ETFs',
+    barClass: 'bg-sky-400',
+    accentBorderLeft: 'border-l-sky-400',
+    dotClass: 'bg-sky-400',
+    badgeClass: 'border-sky-500/25 bg-sky-500/10 text-sky-300',
+    icon: Globe,
+  },
+  accion_ar: {
+    id: 'accion_ar',
+    label: 'Acciones AR',
+    fullLabel: 'Acciones AR (.BA)',
+    barClass: 'bg-blue-400',
+    accentBorderLeft: 'border-l-blue-400',
+    dotClass: 'bg-blue-400',
+    badgeClass: 'border-blue-500/25 bg-blue-500/10 text-blue-300',
     icon: TrendingUp,
   },
   bonos: {
@@ -129,6 +155,8 @@ export const ASSET_TYPES = {
 
 const UNIT_BASED_TYPES = new Set([
   'cedear',
+  'accion_usa',
+  'accion_ar',
   'bonos',
   'corporativos',
   'letras',
@@ -179,9 +207,17 @@ export function normalizeAsset(asset) {
   };
 }
 
-export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
+export function computeAssetValuation(
+  rawAsset,
+  usdRate,
+  cryptoPrices = {},
+  marketQuotes = null,
+  cclRate = null,
+  marketStatus = null
+) {
   const asset = normalizeAsset(rawAsset);
   const rate = Number(usdRate) || 1;
+  const effectiveCcl = Number(cclRate) > 0 ? Number(cclRate) : rate;
   const toARS = (val, curr) => (curr === 'USD' ? val * rate : val);
 
   const isUnitBased =
@@ -191,19 +227,31 @@ export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
   let costNative = 0;
   let liveUnitPrice = null;
   let change24h = null;
+  let liveQuote = null;
   let effectiveUnitPrice =
     Number(asset.currentPrice) || Number(asset.avgPrice) || 0;
 
   if (isUnitBased) {
     const qty = Number(asset.quantity) || 0;
-    if (asset.assetType === 'cripto') {
-      const cgId = resolveCoinGeckoId(asset.ticker, asset.coinGeckoId);
-      if (cgId && cryptoPrices[cgId]?.usd > 0) {
-        liveUnitPrice = cryptoPrices[cgId].usd;
-        change24h = cryptoPrices[cgId].change24h ?? null;
-        effectiveUnitPrice = liveUnitPrice;
-      }
+    const resolvedQuote = resolveAssetLiveQuote(
+      asset,
+      marketQuotes,
+      cryptoPrices,
+      effectiveCcl,
+      marketStatus
+    );
+
+    if (resolvedQuote && Number(resolvedQuote.price) > 0) {
+      liveQuote = resolvedQuote;
+      liveUnitPrice = resolvedQuote.price;
+      change24h =
+        resolvedQuote.changePct !== null &&
+        resolvedQuote.changePct !== undefined
+          ? Number(resolvedQuote.changePct)
+          : null;
+      effectiveUnitPrice = liveUnitPrice;
     }
+
     currentNative = qty * effectiveUnitPrice;
     const avg = Number(asset.avgPrice) || effectiveUnitPrice;
     costNative =
@@ -218,8 +266,11 @@ export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
 
   const currentARS = toARS(currentNative, asset.currency);
   const costARS = toARS(costNative, asset.currency);
+  const currentUSD = rate > 0 ? currentARS / rate : 0;
+  const costUSD = rate > 0 ? costARS / rate : 0;
   const pnlNative = currentNative - costNative;
   const pnlARS = currentARS - costARS;
+  const pnlUSD = currentUSD - costUSD;
   const pnlPct = costNative > 0 ? (pnlNative / costNative) * 100 : 0;
 
   const dpt = calcDaysHeld(asset.purchaseDate, asset.dpt);
@@ -245,6 +296,7 @@ export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
     isUnitBased,
     effectiveUnitPrice,
     liveUnitPrice,
+    liveQuote,
     change24h,
     dailyVarPct,
     dailyVarAbs,
@@ -252,9 +304,11 @@ export function computeAssetValuation(rawAsset, usdRate, cryptoPrices = {}) {
     costNative,
     pnlNative,
     currentARS,
-    currentUSD: rate > 0 ? currentARS / rate : 0,
+    currentUSD,
     costARS,
+    costUSD,
     pnlARS,
+    pnlUSD,
     pnlPct,
     dpt,
     tna: computedTna,
@@ -273,15 +327,17 @@ export default function PortfolioSection({
   portfolioHistory = [],
   onChangePortfolioHistory,
   usdRate,
+  cclRate = 0,
   cryptoPrices,
-  setCryptoPrices,
+  marketQuotes = null,
+  marketStatus: marketStatusProp = null,
+  refreshingQuotes = false,
+  quoteError = '',
+  missingFinnhubKey = false,
+  onRefreshQuotes,
+  onOpenFinanceSettings,
 }) {
   const [showAddForm, setShowAddForm] = useState(false);
-  const [loadingCrypto, setLoadingCrypto] = useState(false);
-  const [cryptoUpdatedAt, setCryptoUpdatedAt] = useState(
-    () => readCryptoCache()?.fetchedAt || null
-  );
-  const [cryptoError, setCryptoError] = useState('');
 
   // Collapsed state per Balanz accordion group + Progreso histórico
   const [collapsedGroups, setCollapsedGroups] = useState({});
@@ -298,6 +354,8 @@ export default function PortfolioSection({
   const [form, setForm] = useState({
     assetType: 'cedear',
     ticker: '',
+    underlyingTicker: '',
+    cedearRatio: '',
     name: '',
     quantity: '',
     avgPrice: '',
@@ -309,46 +367,38 @@ export default function PortfolioSection({
     currency: 'ARS',
   });
 
+  const marketStatus = useMemo(
+    () => marketStatusProp || getArgentinaMarketStatus(),
+    [marketStatusProp]
+  );
+
   const normalizedAssets = useMemo(
     () => (assets || []).map(normalizeAsset).filter(Boolean),
     [assets]
   );
 
-  const cryptoIds = useMemo(() => {
-    return normalizedAssets
-      .filter((a) => a.assetType === 'cripto')
-      .map((a) => resolveCoinGeckoId(a.ticker, a.coinGeckoId))
-      .filter(Boolean);
-  }, [normalizedAssets]);
-
-  const handleRefreshCrypto = async (force = false) => {
-    if (cryptoIds.length === 0) return;
-    setLoadingCrypto(true);
-    setCryptoError('');
-    try {
-      const res = await fetchLiveCryptoPrices(cryptoIds, { force });
-      setCryptoPrices(res.prices || {});
-      setCryptoUpdatedAt(res.fetchedAt);
-    } catch {
-      setCryptoError('Sin acceso a CoinGecko · usando último precio guardado.');
-    } finally {
-      setLoadingCrypto(false);
-    }
-  };
-
-  useEffect(() => {
-    handleRefreshCrypto(false);
-  }, [cryptoIds.join(',')]);
+  const hasCedears = useMemo(
+    () => normalizedAssets.some((a) => a.assetType === 'cedear'),
+    [normalizedAssets]
+  );
 
   const summary = useMemo(() => {
     const valuations = normalizedAssets.map((a) =>
-      computeAssetValuation(a, usdRate, cryptoPrices)
+      computeAssetValuation(
+        a,
+        usdRate,
+        cryptoPrices,
+        marketQuotes,
+        cclRate,
+        marketStatus
+      )
     );
     const totalARS = valuations.reduce((s, v) => s + v.currentARS, 0);
     const totalCostARS = valuations.reduce((s, v) => s + v.costARS, 0);
     const totalPnlARS = totalARS - totalCostARS;
     const totalPnlPct = totalCostARS > 0 ? (totalPnlARS / totalCostARS) * 100 : 0;
     const totalUSD = usdRate > 0 ? totalARS / usdRate : 0;
+    const totalPnlUSD = usdRate > 0 ? totalPnlARS / usdRate : 0;
     const monthlyYieldARS = valuations.reduce((s, v) => s + v.monthlyYieldARS, 0);
 
     const byType = Object.values(ASSET_TYPES)
@@ -370,11 +420,12 @@ export default function PortfolioSection({
       totalARS,
       totalUSD,
       totalPnlARS,
+      totalPnlUSD,
       totalPnlPct,
       monthlyYieldARS,
       byType,
     };
-  }, [normalizedAssets, usdRate, cryptoPrices]);
+  }, [normalizedAssets, usdRate, cryptoPrices, marketQuotes, cclRate, marketStatus]);
 
   const analysisValuation = useMemo(
     () =>
@@ -387,9 +438,35 @@ export default function PortfolioSection({
       ...p,
       assetType: nextType,
       currency:
-        nextType === 'cripto' || nextType === 'corporativos' ? 'USD' : 'ARS',
+        nextType === 'cripto' ||
+        nextType === 'accion_usa' ||
+        nextType === 'corporativos'
+          ? 'USD'
+          : 'ARS',
       ticker: nextType === 'cripto' ? 'BTC' : '',
+      underlyingTicker: '',
+      cedearRatio: '',
     }));
+  };
+
+  const handleFormTickerChange = (rawVal) => {
+    const upper = rawVal.toUpperCase();
+    setForm((p) => {
+      if (p.assetType !== 'cedear') {
+        return { ...p, ticker: upper };
+      }
+      const cleanUs = normalizeUsTicker(upper);
+      const suggested = suggestCedearRatio(cleanUs);
+      return {
+        ...p,
+        ticker: upper,
+        underlyingTicker:
+          !p.underlyingTicker || p.underlyingTicker === normalizeUsTicker(p.ticker)
+            ? cleanUs
+            : p.underlyingTicker,
+        cedearRatio: suggested ? String(suggested) : p.cedearRatio,
+      };
+    });
   };
 
   const handleAddAsset = (e) => {
@@ -401,6 +478,10 @@ export default function PortfolioSection({
     const defaultPrefix =
       form.assetType === 'cedear'
         ? `CEDEAR ${ticker}`
+        : form.assetType === 'accion_usa'
+        ? `${ticker} (USA)`
+        : form.assetType === 'accion_ar'
+        ? `${ticker} (BYMA)`
         : form.assetType === 'bonos'
         ? `BONO ${ticker}`
         : form.assetType === 'corporativos'
@@ -419,6 +500,9 @@ export default function PortfolioSection({
       const avg = Number.parseFloat(String(form.avgPrice).replace(',', '.'));
       const cur = Number.parseFloat(String(form.currentPrice).replace(',', '.'));
       const dptVal = Number.parseInt(String(form.dpt), 10);
+      const ratioVal = Number.parseFloat(
+        String(form.cedearRatio).replace(',', '.')
+      );
       if (!Number.isFinite(qty) || qty <= 0) return;
 
       const cgId =
@@ -426,11 +510,24 @@ export default function PortfolioSection({
       const liveFallback =
         cgId && cryptoPrices[cgId]?.usd ? cryptoPrices[cgId].usd : 0;
 
+      const cleanUnderlying =
+        form.assetType === 'cedear'
+          ? normalizeUsTicker(form.underlyingTicker || ticker)
+          : undefined;
+      const finalRatio =
+        form.assetType === 'cedear'
+          ? Number.isFinite(ratioVal) && ratioVal > 0
+            ? ratioVal
+            : suggestCedearRatio(cleanUnderlying) || undefined
+          : undefined;
+
       newAsset = {
         id: createId('asset'),
         name,
         assetType: form.assetType,
         ticker: ticker || name.slice(0, 5).toUpperCase(),
+        underlyingTicker: cleanUnderlying || undefined,
+        cedearRatio: finalRatio,
         coinGeckoId: cgId || undefined,
         quantity: qty,
         avgPrice:
@@ -465,6 +562,8 @@ export default function PortfolioSection({
     setForm({
       assetType: 'cedear',
       ticker: '',
+      underlyingTicker: '',
+      cedearRatio: '',
       name: '',
       quantity: '',
       avgPrice: '',
@@ -480,9 +579,19 @@ export default function PortfolioSection({
 
   const startEdit = (v) => {
     setEditingId(v.asset.id);
+    const inferredUnderlying =
+      v.asset.underlyingTicker ||
+      (v.asset.assetType === 'cedear' ? normalizeUsTicker(v.asset.ticker) : '');
+    const inferredRatio =
+      v.asset.cedearRatio ||
+      (v.asset.assetType === 'cedear'
+        ? suggestCedearRatio(inferredUnderlying) || ''
+        : '');
     setEditDraft({
       assetType: v.asset.assetType,
       ticker: v.asset.ticker ?? '',
+      underlyingTicker: inferredUnderlying,
+      cedearRatio: inferredRatio ? String(inferredRatio) : '',
       name: v.asset.name ?? '',
       currency: v.asset.currency || 'ARS',
       quantity: v.isUnitBased ? (v.asset.quantity ?? '') : '1',
@@ -509,7 +618,14 @@ export default function PortfolioSection({
         if (raw.id !== assetId) return raw;
         const a = normalizeAsset(raw);
         if (a.assetType === nextType) return a;
-        const val = computeAssetValuation(a, usdRate, cryptoPrices);
+        const val = computeAssetValuation(
+          a,
+          usdRate,
+          cryptoPrices,
+          marketQuotes,
+          cclRate,
+          marketStatus
+        );
         const nextIsUnit = UNIT_BASED_TYPES.has(nextType);
         const cgId =
           nextType === 'cripto'
@@ -563,6 +679,9 @@ export default function PortfolioSection({
         const dailyVar = Number.parseFloat(
           String(editDraft.dailyVariationPct).replace(',', '.')
         );
+        const ratioVal = Number.parseFloat(
+          String(editDraft.cedearRatio).replace(',', '.')
+        );
         const cgId =
           nextType === 'cripto'
             ? resolveCoinGeckoId(nextTicker || a.ticker, a.coinGeckoId)
@@ -578,10 +697,23 @@ export default function PortfolioSection({
           const cur = Number.parseFloat(
             String(editDraft.currentPrice).replace(',', '.')
           );
+          const cleanUnderlying =
+            nextType === 'cedear'
+              ? normalizeUsTicker(
+                  editDraft.underlyingTicker || nextTicker || a.ticker
+                )
+              : undefined;
           return {
             ...a,
             assetType: nextType,
             ticker: nextTicker || a.ticker,
+            underlyingTicker: cleanUnderlying || undefined,
+            cedearRatio:
+              nextType === 'cedear' && Number.isFinite(ratioVal) && ratioVal > 0
+                ? ratioVal
+                : nextType === 'cedear'
+                ? suggestCedearRatio(cleanUnderlying) || undefined
+                : undefined,
             name: nextName || a.name,
             currency: nextCurrency,
             coinGeckoId: cgId || undefined,
@@ -804,23 +936,63 @@ export default function PortfolioSection({
                         onClick={() =>
                           isEditing ? setEditingId(null) : startEdit(v)
                         }
-                        className="text-sky-400/90 hover:text-sky-300 hover:underline cursor-pointer"
-                        title="Tocá para actualizar precio o nominales"
+                        className="inline-flex flex-col items-end text-sky-400/90 hover:text-sky-300 hover:underline cursor-pointer"
+                        title={
+                          v.liveQuote?.provider === 'cedear_ccl'
+                            ? `Estimado en vivo: (${v.liveQuote.symbol} ${formatUSD(
+                                v.liveQuote.usPrice,
+                                { showDecimals: true }
+                              )} × CCL ${formatARS(v.liveQuote.cclRate)}) ÷ ${
+                                v.liveQuote.ratio
+                              } · Tocá para editar`
+                            : v.liveQuote
+                            ? `Cotización ${
+                                v.liveQuote.source === 'live'
+                                  ? 'en vivo'
+                                  : 'último cierre'
+                              } (${v.liveQuote.provider}) · Tocá para editar`
+                            : 'Tocá para actualizar precio o nominales'
+                        }
                       >
-                        {v.isUnitBased
-                          ? formatMoney(
-                              v.effectiveUnitPrice,
-                              v.asset.currency,
-                              true
-                            )
-                          : formatMoney(v.currentNative, v.asset.currency)}
+                        <span>
+                          {v.isUnitBased
+                            ? formatMoney(
+                                v.effectiveUnitPrice,
+                                v.asset.currency,
+                                true
+                              )
+                            : formatMoney(v.currentNative, v.asset.currency)}
+                        </span>
+                        {v.liveQuote && (
+                          <span className="mt-0.5 inline-flex items-center gap-1 text-[9px] font-sans text-zinc-500 no-underline">
+                            <span
+                              className={`h-1 w-1 rounded-full ${
+                                v.liveQuote.source === 'live'
+                                  ? 'bg-emerald-400/90'
+                                  : 'bg-zinc-500'
+                              }`}
+                            />
+                            <span>
+                              {v.liveQuote.provider === 'cedear_ccl'
+                                ? `${v.liveQuote.symbol} ${v.liveQuote.ratio}:1`
+                                : v.liveQuote.source === 'live'
+                                ? 'En vivo'
+                                : 'Cierre'}
+                            </span>
+                          </span>
+                        )}
                       </button>
                     </td>
                     <td className="mono-num py-3 px-3 text-center text-zinc-400">
                       {formatBalanzDate(v.asset.purchaseDate || getTodayISO())}
                     </td>
                     <td className="mono-num py-3 px-3 text-right font-medium text-zinc-100 bg-[#101117]">
-                      {formatMoney(v.currentNative, v.asset.currency)}
+                      <div>{formatMoney(v.currentNative, v.asset.currency)}</div>
+                      <div className="text-[10px] font-normal text-zinc-500">
+                        {v.asset.currency === 'USD'
+                          ? formatARS(v.currentARS)
+                          : formatUSD(v.currentUSD, { showDecimals: false })}
+                      </div>
                     </td>
                     <td className="mono-num py-3 px-3 text-right text-zinc-400 bg-[#101117]">
                       {formatMoney(v.costNative, v.asset.currency)}
@@ -834,18 +1006,37 @@ export default function PortfolioSection({
                           : 'text-rose-400'
                       }`}
                     >
-                      {formatMoney(v.pnlNative, v.asset.currency)}
+                      <div>
+                        {v.pnlNative > 0 ? '+' : ''}
+                        {formatMoney(v.pnlNative, v.asset.currency)}
+                      </div>
+                      <div className="text-[10px] font-normal opacity-75">
+                        {v.asset.currency === 'USD'
+                          ? `${v.pnlARS > 0 ? '+' : ''}${formatARS(v.pnlARS)}`
+                          : `${v.pnlUSD > 0 ? '+' : ''}${formatUSD(v.pnlUSD, {
+                              showDecimals: Math.abs(v.pnlUSD) < 100,
+                            })}`}
+                      </div>
                     </td>
                     <td
                       className={`mono-num py-3 px-3 text-right ${
                         v.dailyVarPct > 0
-                          ? 'text-emerald-400'
+                          ? 'text-emerald-400/90'
                           : v.dailyVarPct < 0
-                          ? 'text-rose-400'
-                          : 'text-zinc-400'
+                          ? 'text-rose-400/90'
+                          : 'text-zinc-500'
                       }`}
                     >
-                      {v.dailyVarAbs.toFixed(2)} ({v.dailyVarPct.toFixed(2)}%)
+                      <div>
+                        {v.dailyVarPct > 0 ? '+' : ''}
+                        {v.dailyVarPct.toFixed(2).replace('.', ',')}%
+                      </div>
+                      {v.dailyVarPct !== 0 && (
+                        <div className="text-[10px] opacity-70">
+                          {v.dailyVarAbs > 0 ? '+' : ''}
+                          {formatMoney(v.dailyVarAbs, v.asset.currency)}
+                        </div>
+                      )}
                     </td>
                     <td
                       className={`mono-num py-3 px-3 text-right ${
@@ -985,6 +1176,50 @@ export default function PortfolioSection({
 
               {draftIsUnit ? (
                 <>
+                  {draftType === 'cedear' && (
+                    <>
+                      <div className="w-24">
+                        <label className="block text-[10px] text-zinc-500 mb-1">
+                          Ticker USA
+                        </label>
+                        <input
+                          type="text"
+                          value={editDraft.underlyingTicker || ''}
+                          placeholder="AAPL"
+                          onChange={(e) => {
+                            const nextUs = e.target.value.toUpperCase();
+                            const suggested = suggestCedearRatio(nextUs);
+                            setEditDraft((p) => ({
+                              ...p,
+                              underlyingTicker: nextUs,
+                              cedearRatio: suggested
+                                ? String(suggested)
+                                : p.cedearRatio,
+                            }));
+                          }}
+                          className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                        />
+                      </div>
+                      <div className="w-24">
+                        <label className="block text-[10px] text-zinc-500 mb-1">
+                          Ratio (X:1)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={editDraft.cedearRatio || ''}
+                          placeholder="20"
+                          onChange={(e) =>
+                            setEditDraft((p) => ({
+                              ...p,
+                              cedearRatio: e.target.value,
+                            }))
+                          }
+                          className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2 py-1.5 text-xs text-white outline-none"
+                        />
+                      </div>
+                    </>
+                  )}
                   <div className="w-24">
                     <label className="block text-[10px] text-zinc-500 mb-1">
                       Nominales
@@ -1156,7 +1391,7 @@ export default function PortfolioSection({
 
           <div className="flex flex-wrap items-center gap-2">
             <div
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs ${
+              className={`inline-flex flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs ${
                 pnlPositive
                   ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
                   : 'border-rose-500/25 bg-rose-500/10 text-rose-300'
@@ -1173,6 +1408,8 @@ export default function PortfolioSection({
               </span>
               <span className="mono-num opacity-80">
                 ({pnlPositive ? '+' : ''}
+                {formatUSD(summary.totalPnlUSD, { showDecimals: false })} ·{' '}
+                {pnlPositive ? '+' : ''}
                 {summary.totalPnlPct.toFixed(2).replace('.', ',')}%)
               </span>
             </div>
@@ -1217,30 +1454,75 @@ export default function PortfolioSection({
         )}
       </section>
 
-      {/* Action Bar */}
+      {/* Action Bar: Smart Market Status + Manual Refresh + Add Asset */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-          {cryptoIds.length > 0 && (
+          {/* Market Open / Closed Indicator */}
+          <span
+            title={marketStatus.detail}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] ${
+              marketStatus.isOpen
+                ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                : 'border-[#22222A] bg-[#0C0C0E] text-zinc-400'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                marketStatus.isOpen
+                  ? 'bg-emerald-400 animate-pulse'
+                  : 'bg-zinc-500'
+              }`}
+            />
+            <span>{marketStatus.shortLabel}</span>
+            {!marketStatus.isOpen && (
+              <span className="text-[10px] text-zinc-500 hidden sm:inline">
+                · Cripto 24/7
+              </span>
+            )}
+          </span>
+
+          {hasCedears && Number(cclRate) > 0 && (
+            <span
+              title="Dólar Contado con Liquidación usado para estimar CEDEARs en ARS"
+              className="mono-num rounded-xl border border-[#1E1E26] bg-[#0C0C0E] px-2.5 py-1.5 text-[11px] text-zinc-400"
+            >
+              CCL {formatARS(cclRate)}
+            </span>
+          )}
+
+          {onRefreshQuotes && (
             <button
               type="button"
-              onClick={() => handleRefreshCrypto(true)}
-              disabled={loadingCrypto}
+              onClick={() => onRefreshQuotes(true)}
+              disabled={refreshingQuotes}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#1E1E26] bg-[#0C0C0E] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-500 hover:text-white disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw
-                className={`h-3 w-3 ${loadingCrypto ? 'animate-spin' : ''}`}
+                className={`h-3 w-3 ${refreshingQuotes ? 'animate-spin' : ''}`}
               />
               <span>
-                Cripto CoinGecko
-                {cryptoUpdatedAt ? ` · ${formatTimeHHMM(cryptoUpdatedAt)}` : ''}
+                Actualizar ahora
+                {marketQuotes?.updatedAt
+                  ? ` · ${formatTimeHHMM(marketQuotes.updatedAt)}`
+                  : ''}
               </span>
             </button>
           )}
-          <span className="text-[11px] text-zinc-500">
-            Tocá cualquier ticker para abrir su análisis detallado
-          </span>
-          {cryptoError && (
-            <span className="text-[11px] text-amber-400">{cryptoError}</span>
+
+          {missingFinnhubKey && (
+            <button
+              type="button"
+              onClick={() => onOpenFinanceSettings?.()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+              title="Cargá tu API Key gratuita de Finnhub en Ajustes → Finanzas para precios en vivo de USA y CEDEARs"
+            >
+              <KeyRound className="h-3 w-3" />
+              <span>Configurar Finnhub API Key</span>
+            </button>
+          )}
+
+          {quoteError && (
+            <span className="text-[11px] text-amber-400">{quoteError}</span>
           )}
         </div>
 
@@ -1275,114 +1557,181 @@ export default function PortfolioSection({
           </div>
 
           {UNIT_BASED_TYPES.has(form.assetType) ? (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6">
-              <input
-                type="text"
-                placeholder={
-                  form.assetType === 'cripto'
-                    ? 'Ticker (BTC, ETH, USDT)'
-                    : form.assetType === 'bonos'
-                    ? 'Ticker (AL30, GD30, AE38)'
-                    : form.assetType === 'corporativos'
-                    ? 'Ticker (YMCQO, MRCAO)'
-                    : form.assetType === 'letras'
-                    ? 'Ticker (S31E6, S28F6)'
-                    : 'Ticker (AMZN, NVDA, SPY)'
-                }
-                value={form.ticker}
-                onChange={(e) =>
-                  setForm((p) => ({ ...p, ticker: e.target.value.toUpperCase() }))
-                }
-                required
-                className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
-              />
-              <input
-                type="text"
-                placeholder={
-                  form.assetType === 'bonos'
-                    ? 'Descripción (ej. BONO REP. ARG. 2030)'
-                    : form.assetType === 'corporativos'
-                    ? 'Descripción (ej. ON YPF CLASE XVI)'
-                    : form.assetType === 'letras'
-                    ? 'Descripción (ej. LECAP VTO ENE 2026)'
-                    : 'Descripción (ej. CEDEAR AMAZON)'
-                }
-                value={form.name}
-                onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-                className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
-              />
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                placeholder="Nominales"
-                value={form.quantity}
-                onChange={(e) =>
-                  setForm((p) => ({ ...p, quantity: e.target.value }))
-                }
-                required
-                className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
-              />
-              <input
-                type="number"
-                step="any"
-                inputMode="decimal"
-                placeholder="Precio compra"
-                value={form.avgPrice}
-                onChange={(e) =>
-                  setForm((p) => ({ ...p, avgPrice: e.target.value }))
-                }
-                className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
-              />
-              <div className="flex gap-1.5">
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6">
+                <input
+                  type="text"
+                  placeholder={
+                    form.assetType === 'cripto'
+                      ? 'Ticker (BTC, ETH, USDT)'
+                      : form.assetType === 'accion_usa'
+                      ? 'Ticker USA (AAPL, NVDA, SPY)'
+                      : form.assetType === 'accion_ar'
+                      ? 'Ticker BYMA (GGAL, YPFD, PAMP)'
+                      : form.assetType === 'bonos'
+                      ? 'Ticker (AL30, GD30, AE38)'
+                      : form.assetType === 'corporativos'
+                      ? 'Ticker (YMCQO, MRCAO)'
+                      : form.assetType === 'letras'
+                      ? 'Ticker (S31E6, S28F6)'
+                      : 'Ticker CEDEAR (AAPL, AMZN, SPY)'
+                  }
+                  value={form.ticker}
+                  onChange={(e) => handleFormTickerChange(e.target.value)}
+                  required
+                  className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder={
+                    form.assetType === 'accion_usa'
+                      ? 'Descripción (ej. Apple Inc. / S&P 500 ETF)'
+                      : form.assetType === 'accion_ar'
+                      ? 'Descripción (ej. Grupo Financiero Galicia)'
+                      : form.assetType === 'bonos'
+                      ? 'Descripción (ej. BONO REP. ARG. 2030)'
+                      : form.assetType === 'corporativos'
+                      ? 'Descripción (ej. ON YPF CLASE XVI)'
+                      : form.assetType === 'letras'
+                      ? 'Descripción (ej. LECAP VTO ENE 2026)'
+                      : 'Descripción (ej. CEDEAR AMAZON)'
+                  }
+                  value={form.name}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, name: e.target.value }))
+                  }
+                  className="sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                />
                 <input
                   type="number"
                   step="any"
                   inputMode="decimal"
-                  placeholder={
-                    form.assetType === 'cripto' &&
-                    CRYPTO_SYMBOL_TO_COINGECKO[form.ticker]
-                      ? 'Auto'
-                      : 'Precio hoy'
-                  }
-                  value={form.currentPrice}
+                  placeholder="Nominales"
+                  value={form.quantity}
                   onChange={(e) =>
-                    setForm((p) => ({ ...p, currentPrice: e.target.value }))
+                    setForm((p) => ({ ...p, quantity: e.target.value }))
                   }
-                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                  required
+                  className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
                 />
-                <select
-                  value={form.currency}
+                <input
+                  type="number"
+                  step="any"
+                  inputMode="decimal"
+                  placeholder="Precio compra"
+                  value={form.avgPrice}
                   onChange={(e) =>
-                    setForm((p) => ({ ...p, currency: e.target.value }))
+                    setForm((p) => ({ ...p, avgPrice: e.target.value }))
                   }
-                  className="rounded-xl border border-[#222228] bg-[#060608] px-2 py-2 text-xs text-zinc-200 outline-none"
-                >
-                  <option value="ARS">ARS</option>
-                  <option value="USD">USD</option>
-                </select>
+                  className="mono-num rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="number"
+                    step="any"
+                    inputMode="decimal"
+                    placeholder={
+                      (form.assetType === 'cripto' &&
+                        CRYPTO_SYMBOL_TO_COINGECKO[form.ticker]) ||
+                      form.assetType === 'accion_usa' ||
+                      form.assetType === 'cedear'
+                        ? 'Auto en vivo'
+                        : 'Precio hoy'
+                    }
+                    value={form.currentPrice}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, currentPrice: e.target.value }))
+                    }
+                    className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                  />
+                  <select
+                    value={form.currency}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, currency: e.target.value }))
+                    }
+                    className="rounded-xl border border-[#222228] bg-[#060608] px-2 py-2 text-xs text-zinc-200 outline-none"
+                  >
+                    <option value="ARS">ARS</option>
+                    <option value="USD">USD</option>
+                  </select>
+                </div>
               </div>
-              <input
-                type="date"
-                value={form.purchaseDate}
-                onChange={(e) =>
-                  setForm((p) => ({ ...p, purchaseDate: e.target.value }))
-                }
-                className="mono-num sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-zinc-200 outline-none"
-              />
-              <input
-                type="number"
-                placeholder="DPT días (opcional, si no se calcula)"
-                value={form.dpt}
-                onChange={(e) => setForm((p) => ({ ...p, dpt: e.target.value }))}
-                className="mono-num sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-white placeholder:text-zinc-600 outline-none"
-              />
-              <button
-                type="submit"
-                className="sm:col-span-2 rounded-xl bg-white px-3 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
-              >
-                Agregar tenencia
-              </button>
+
+              {form.assetType === 'cedear' && (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6 items-center rounded-xl border border-lime-500/15 bg-lime-500/[0.03] p-2.5">
+                  <input
+                    type="text"
+                    placeholder="Ticker USA subyacente (ej. AAPL)"
+                    value={form.underlyingTicker}
+                    onChange={(e) => {
+                      const nextUs = e.target.value.toUpperCase();
+                      const suggested = suggestCedearRatio(nextUs);
+                      setForm((p) => ({
+                        ...p,
+                        underlyingTicker: nextUs,
+                        cedearRatio: suggested
+                          ? String(suggested)
+                          : p.cedearRatio,
+                      }));
+                    }}
+                    className="mono-num sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                  />
+                  <div className="relative sm:col-span-1">
+                    <input
+                      type="number"
+                      step="any"
+                      inputMode="decimal"
+                      placeholder="Ratio (20)"
+                      value={form.cedearRatio}
+                      onChange={(e) =>
+                        setForm((p) => ({ ...p, cedearRatio: e.target.value }))
+                      }
+                      className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] pl-3 pr-8 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                    />
+                    <span className="mono-num pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-zinc-500">
+                      :1
+                    </span>
+                  </div>
+                  <p className="sm:col-span-3 text-[11px] text-zinc-400 leading-snug">
+                    Valuación automática:{' '}
+                    <span className="mono-num text-zinc-200">
+                      (Precio USA × CCL) ÷ Ratio
+                    </span>
+                    {Number(cclRate) > 0 && (
+                      <span className="mono-num text-zinc-500">
+                        {' '}
+                        · CCL {formatARS(cclRate)}
+                      </span>
+                    )}
+                  </p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6">
+                <input
+                  type="date"
+                  value={form.purchaseDate}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, purchaseDate: e.target.value }))
+                  }
+                  className="mono-num sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-zinc-200 outline-none"
+                />
+                <input
+                  type="number"
+                  placeholder="DPT días (opcional, si no se calcula)"
+                  value={form.dpt}
+                  onChange={(e) =>
+                    setForm((p) => ({ ...p, dpt: e.target.value }))
+                  }
+                  className="mono-num sm:col-span-2 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-white placeholder:text-zinc-600 outline-none"
+                />
+                <button
+                  type="submit"
+                  className="sm:col-span-2 rounded-xl bg-white px-3 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+                >
+                  Agregar tenencia
+                </button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">

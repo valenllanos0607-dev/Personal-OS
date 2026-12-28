@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -36,6 +36,12 @@ import {
   readCryptoCache,
   readDolarCache,
 } from '../utils/marketData.js';
+import {
+  SMART_POLL_INTERVAL_MS,
+  getArgentinaMarketStatus,
+  readMarketQuotesCache,
+  refreshPortfolioQuotes,
+} from '../utils/marketEngine.js';
 import {
   WALLET_OPTIONS,
   formatAssignedCardLabel,
@@ -126,6 +132,9 @@ export default function FinanceModule({
   categories = FINANCE_CATEGORIES,
   paymentMethods = WALLET_OPTIONS,
   setPaymentMethods,
+  marketQuotes: marketQuotesProp = null,
+  setMarketQuotes: setMarketQuotesProp = null,
+  onOpenFinanceSettings,
   incomingSharedText = '',
   onConsumeSharedText,
   incomingSharedImage = null,
@@ -146,10 +155,26 @@ export default function FinanceModule({
   const [editingRate, setEditingRate] = useState(false);
   const [rateDraft, setRateDraft] = useState(String(finance.usdRate));
 
-  // Shared live crypto cache so Bento Net Worth matches Portfolio Tracker 100%
+  // Shared live crypto & market quotes cache so Bento Net Worth matches Portfolio Tracker 100%
   const [cryptoPrices, setCryptoPrices] = useState(
     () => readCryptoCache()?.prices || {}
   );
+  const [localMarketQuotes, setLocalMarketQuotes] = useState(() =>
+    readMarketQuotesCache()
+  );
+  const marketQuotes = marketQuotesProp || localMarketQuotes;
+  const setMarketQuotes = setMarketQuotesProp || setLocalMarketQuotes;
+
+  const [marketStatus, setMarketStatus] = useState(() =>
+    getArgentinaMarketStatus()
+  );
+  const [refreshingQuotes, setRefreshingQuotes] = useState(false);
+  const [quoteError, setQuoteError] = useState('');
+  const [missingFinnhubKey, setMissingFinnhubKey] = useState(false);
+  const quotesRef = useRef(marketQuotes);
+  quotesRef.current = marketQuotes;
+  const assetsRef = useRef(finance.assets);
+  assetsRef.current = finance.assets;
 
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState(String(finance.monthlyBudget));
@@ -257,6 +282,86 @@ export default function FinanceModule({
     return Number(finance.usdRate) || 1;
   }, [usdReference, dolarCache, finance.usdRate]);
 
+  const effectiveCclRate = useMemo(() => {
+    if (dolarCache?.rates?.ccl?.venta) {
+      return Number(dolarCache.rates.ccl.venta);
+    }
+    if (dolarCache?.rates?.mep?.venta) {
+      return Number(dolarCache.rates.mep.venta);
+    }
+    return effectiveUsdRate;
+  }, [dolarCache, effectiveUsdRate]);
+
+  // Smart Quotes Engine refresh (CoinGecko 24/7 + Finnhub US/CEDEARs + 90s TTL)
+  const runSmartQuotesRefresh = useCallback(
+    async ({ force = false, includeDolar = false } = {}) => {
+      const currentStatus = getArgentinaMarketStatus();
+      setMarketStatus(currentStatus);
+
+      if (includeDolar) {
+        handleRefreshDolar();
+      }
+
+      setRefreshingQuotes(true);
+      setQuoteError('');
+      try {
+        const res = await refreshPortfolioQuotes({
+          assets: assetsRef.current || [],
+          currentCache: quotesRef.current,
+          force,
+        });
+        setMarketStatus(res.marketStatus);
+        setMissingFinnhubKey(Boolean(res.missingFinnhubKey));
+        if (res.cryptoPricesMap) {
+          setCryptoPrices((prev) => ({ ...prev, ...res.cryptoPricesMap }));
+        }
+        if (res.fetchedCount > 0 || !quotesRef.current?.updatedAt) {
+          setMarketQuotes(res.cache);
+        }
+        if (res.errors?.length > 0) {
+          setQuoteError(res.errors[0]);
+        }
+      } catch {
+        setQuoteError('Error al consultar cotizaciones · usando último caché.');
+      } finally {
+        setRefreshingQuotes(false);
+      }
+    },
+    [setMarketQuotes]
+  );
+
+  // Key fingerprint of unit-based tickers/ratios to trigger initial smart refresh when assets change
+  const assetQuoteSignature = useMemo(() => {
+    return (finance.assets || [])
+      .map(
+        (a) =>
+          `${a.assetType || ''}:${a.ticker || ''}:${a.underlyingTicker || ''}:${
+            a.cedearRatio || ''
+          }`
+      )
+      .sort()
+      .join('|');
+  }, [finance.assets]);
+
+  // Initial fetch on mount / asset list change (respects 90s TTL & market-closed cache)
+  useEffect(() => {
+    runSmartQuotesRefresh({ force: false, includeDolar: false });
+  }, [assetQuoteSignature, runSmartQuotesRefresh]);
+
+  // Smart Polling: every 2 minutes while user is in Finance
+  // (refreshes US/CEDEARs + CCL when AR market is open; keeps Crypto updating 24/7)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const status = getArgentinaMarketStatus();
+      setMarketStatus(status);
+      runSmartQuotesRefresh({
+        force: false,
+        includeDolar: status.isOpen,
+      });
+    }, SMART_POLL_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [runSmartQuotesRefresh]);
+
   const now = new Date();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth();
@@ -304,10 +409,18 @@ export default function FinanceModule({
     const budgetPct =
       finance.monthlyBudget > 0 ? (spent / finance.monthlyBudget) * 100 : 0;
 
-    // Net worth using real-time Portfolio valuations + live selected USD rate
+    // Net worth using real-time Portfolio valuations + live selected USD rate & market quotes
     const nwARS = (finance.assets || []).reduce(
       (sum, a) =>
-        sum + computeAssetValuation(a, effectiveUsdRate, cryptoPrices).currentARS,
+        sum +
+        computeAssetValuation(
+          a,
+          effectiveUsdRate,
+          cryptoPrices,
+          marketQuotes,
+          effectiveCclRate,
+          marketStatus
+        ).currentARS,
       0
     );
     const nwUSD = effectiveUsdRate > 0 ? nwARS / effectiveUsdRate : 0;
@@ -404,7 +517,10 @@ export default function FinanceModule({
   }, [
     finance,
     effectiveUsdRate,
+    effectiveCclRate,
     cryptoPrices,
+    marketQuotes,
+    marketStatus,
     flowFilter,
     categoryFilter,
     walletFilter,
@@ -1984,8 +2100,17 @@ export default function FinanceModule({
             }))
           }
           usdRate={effectiveUsdRate}
+          cclRate={effectiveCclRate}
           cryptoPrices={cryptoPrices}
-          setCryptoPrices={setCryptoPrices}
+          marketQuotes={marketQuotes}
+          marketStatus={marketStatus}
+          refreshingQuotes={refreshingQuotes}
+          quoteError={quoteError}
+          missingFinnhubKey={missingFinnhubKey}
+          onRefreshQuotes={(force) =>
+            runSmartQuotesRefresh({ force, includeDolar: Boolean(force) })
+          }
+          onOpenFinanceSettings={onOpenFinanceSettings}
         />
       )}
 

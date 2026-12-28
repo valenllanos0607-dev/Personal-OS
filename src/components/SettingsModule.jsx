@@ -36,6 +36,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { formatTimeHHMM } from '../utils/marketData.js';
+import {
+  hasEnvFinnhubKey,
+  readLocalFinnhubKey,
+  saveLocalFinnhubKey,
+} from '../utils/marketEngine.js';
 import { supportsLocalFolderSync } from '../utils/obsidianSync.js';
 import { WALLET_OPTIONS } from '../utils/walletParser.js';
 import PaymentMethodsEditor from './PaymentMethodsEditor.jsx';
@@ -169,6 +174,13 @@ export default function SettingsModule({
     label: '',
     color: 'sky',
   });
+
+  // --- Finnhub API Key (local fallback for live US stocks / CEDEARs quotes) ---
+  const [finnhubKeyDraft, setFinnhubKeyDraft] = useState(() =>
+    readLocalFinnhubKey()
+  );
+  const [showFinnhubKey, setShowFinnhubKey] = useState(false);
+  const envFinnhubActive = hasEnvFinnhubKey();
 
   // --- Backup & Reset ---
   const [confirmReset, setConfirmReset] = useState(false);
@@ -1107,6 +1119,95 @@ export default function SettingsModule({
                 className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3.5 py-2.5 text-base sm:text-sm text-white outline-none focus:border-zinc-500"
               />
             </div>
+          </section>
+
+          {/* Finnhub Live Quotes API Key (optional local fallback) */}
+          <section className="surface-card p-5 space-y-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-medium text-zinc-100">
+                  Cotizaciones en vivo (Finnhub)
+                </h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Usada para Acciones USA / ETFs y el cálculo automático de
+                  CEDEARs con Dólar CCL. Plan gratuito en{' '}
+                  <a
+                    href="https://finnhub.io/register"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-zinc-300 underline decoration-zinc-700 hover:text-white"
+                  >
+                    finnhub.io
+                  </a>
+                  .
+                </p>
+              </div>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] ${
+                  envFinnhubActive || finnhubKeyDraft.trim()
+                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+                    : 'border-[#24242E] bg-[#121216] text-zinc-400'
+                }`}
+              >
+                {envFinnhubActive
+                  ? 'Activa desde .env'
+                  : finnhubKeyDraft.trim()
+                  ? 'Activa (local)'
+                  : 'No configurada'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[210px]">
+                <input
+                  type={showFinnhubKey ? 'text' : 'password'}
+                  value={finnhubKeyDraft}
+                  onChange={(e) => setFinnhubKeyDraft(e.target.value)}
+                  placeholder={
+                    envFinnhubActive
+                      ? 'Ya configurada en VITE_FINNHUB_API_KEY (opcional fallback)'
+                      : 'Pegá tu Finnhub API Key...'
+                  }
+                  className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] pl-3.5 pr-10 py-2.5 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowFinnhubKey((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                  aria-label="Mostrar u ocultar API key"
+                >
+                  {showFinnhubKey ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  saveLocalFinnhubKey(finnhubKeyDraft);
+                  showNotice(
+                    finnhubKeyDraft.trim()
+                      ? 'API Key de Finnhub guardada localmente en este dispositivo.'
+                      : 'API Key local de Finnhub eliminada.'
+                  );
+                }}
+                className="rounded-xl bg-white px-4 py-2.5 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+              >
+                Guardar
+              </button>
+            </div>
+
+            <p className="text-[11px] text-zinc-500">
+              Se guarda únicamente en el navegador de este dispositivo (nunca se
+              sube a la nube). Si la cargás en GitHub Secrets como{' '}
+              <code className="mono-num text-zinc-300">
+                VITE_FINNHUB_API_KEY
+              </code>
+              , queda disponible automáticamente en todos tus dispositivos.
+            </p>
           </section>
 
           {/* Custom Finance Categories */}
