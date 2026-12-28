@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
   Check,
   CreditCard,
   DollarSign,
@@ -154,9 +156,11 @@ export default function FinanceModule({
 
   // Modals & filters
   const [showTxModal, setShowTxModal] = useState(false);
+  const [editingTxId, setEditingTxId] = useState(null);
   const [showWalletModal, setShowWalletModal] = useState(false);
   const [showPaymentMethodsModal, setShowPaymentMethodsModal] = useState(false);
   const [txForm, setTxForm] = useState({
+    type: 'expense',
     description: '',
     amount: '',
     currency: 'ARS',
@@ -191,6 +195,7 @@ export default function FinanceModule({
 
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [walletFilter, setWalletFilter] = useState('all');
+  const [flowFilter, setFlowFilter] = useState('all'); // 'all' | 'expense' | 'income'
 
   const usdReference = finance.usdReference || 'mep';
 
@@ -269,6 +274,7 @@ export default function FinanceModule({
   // Calculations for Bento & Chart
   const {
     spentThisMonthARS,
+    incomeThisMonthARS,
     dailyPaceARS,
     budgetPercent,
     netWorthARS,
@@ -283,8 +289,14 @@ export default function FinanceModule({
     const monthTxs = finance.transactions.filter((tx) =>
       tx.date?.startsWith(monthPrefix)
     );
+    const monthExpenses = monthTxs.filter((tx) => tx.type !== 'income');
+    const monthIncomes = monthTxs.filter((tx) => tx.type === 'income');
 
-    const spent = monthTxs.reduce(
+    const spent = monthExpenses.reduce(
+      (sum, tx) => sum + toARS(tx.amount, tx.currency),
+      0
+    );
+    const income = monthIncomes.reduce(
       (sum, tx) => sum + toARS(tx.amount, tx.currency),
       0
     );
@@ -315,9 +327,9 @@ export default function FinanceModule({
       0
     );
 
-    // Daily spending map for current month
+    // Daily spending map for current month (expenses only)
     const byDay = {};
-    for (const tx of monthTxs) {
+    for (const tx of monthExpenses) {
       const dayNum = Number(tx.date.slice(8, 10));
       if (dayNum >= 1 && dayNum <= daysInMonth) {
         byDay[dayNum] = (byDay[dayNum] || 0) + toARS(tx.amount, tx.currency);
@@ -339,6 +351,8 @@ export default function FinanceModule({
     }
 
     const filtered = finance.transactions.filter((t) => {
+      const txType = t.type === 'income' ? 'income' : 'expense';
+      if (flowFilter !== 'all' && txType !== flowFilter) return false;
       if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
       if (walletFilter !== 'all' && (t.wallet || 'otro') !== walletFilter)
         return false;
@@ -358,15 +372,25 @@ export default function FinanceModule({
       groupsMap.get(tx.date).push(tx);
     }
 
-    const groups = Array.from(groupsMap.entries()).map(([date, items]) => ({
-      date,
-      label: formatDateHeading(date),
-      totalARS: items.reduce((s, t) => s + toARS(t.amount, t.currency), 0),
-      items,
-    }));
+    const groups = Array.from(groupsMap.entries()).map(([date, items]) => {
+      const expenseARS = items
+        .filter((t) => t.type !== 'income')
+        .reduce((s, t) => s + toARS(t.amount, t.currency), 0);
+      const incomeARS = items
+        .filter((t) => t.type === 'income')
+        .reduce((s, t) => s + toARS(t.amount, t.currency), 0);
+      return {
+        date,
+        label: formatDateHeading(date),
+        expenseARS,
+        incomeARS,
+        items,
+      };
+    });
 
     return {
       spentThisMonthARS: spent,
+      incomeThisMonthARS: income,
       dailyPaceARS: dailyPace,
       budgetPercent: budgetPct,
       netWorthARS: nwARS,
@@ -381,6 +405,7 @@ export default function FinanceModule({
     finance,
     effectiveUsdRate,
     cryptoPrices,
+    flowFilter,
     categoryFilter,
     walletFilter,
     currentYear,
@@ -416,28 +441,70 @@ export default function FinanceModule({
     setEditingBudget(false);
   };
 
-  const handleAddTx = (e) => {
+  const openNewTxModal = () => {
+    setEditingTxId(null);
+    setTxForm({
+      type: 'expense',
+      description: '',
+      amount: '',
+      currency: 'ARS',
+      category: 'super',
+      wallet: defaultWalletId,
+      card: '',
+      date: getTodayISO(),
+    });
+    setShowTxModal(true);
+  };
+
+  const openEditTxModal = (tx) => {
+    setEditingTxId(tx.id);
+    setTxForm({
+      type: tx.type === 'income' ? 'income' : 'expense',
+      description: tx.description || '',
+      amount: String(tx.amount ?? ''),
+      currency: tx.currency === 'USD' ? 'USD' : 'ARS',
+      category: tx.category || 'otros',
+      wallet: tx.wallet || defaultWalletId,
+      card: tx.card || '',
+      date: tx.date || getTodayISO(),
+    });
+    setShowTxModal(true);
+  };
+
+  const handleSaveTx = (e) => {
     e.preventDefault();
-    const amount = Number.parseFloat(txForm.amount.replace(',', '.'));
+    const amount = Number.parseFloat(String(txForm.amount).replace(',', '.'));
     if (!txForm.description.trim() || !Number.isFinite(amount) || amount <= 0)
       return;
 
-    const newTx = {
-      id: createId('tx'),
+    const cleanTx = {
+      type: txForm.type === 'income' ? 'income' : 'expense',
       description: txForm.description.trim(),
       amount,
-      currency: txForm.currency,
+      currency: txForm.currency === 'USD' ? 'USD' : 'ARS',
       category: txForm.category,
       wallet: txForm.wallet || defaultWalletId,
       card: (txForm.card || '').trim() || undefined,
       date: txForm.date || getTodayISO(),
     };
 
-    setFinance((prev) => ({
-      ...prev,
-      transactions: [newTx, ...prev.transactions],
-    }));
+    if (editingTxId) {
+      setFinance((prev) => ({
+        ...prev,
+        transactions: prev.transactions.map((t) =>
+          t.id === editingTxId ? { ...t, ...cleanTx } : t
+        ),
+      }));
+    } else {
+      setFinance((prev) => ({
+        ...prev,
+        transactions: [{ id: createId('tx'), ...cleanTx }, ...prev.transactions],
+      }));
+    }
+
+    setEditingTxId(null);
     setTxForm({
+      type: 'expense',
       description: '',
       amount: '',
       currency: 'ARS',
@@ -706,7 +773,7 @@ export default function FinanceModule({
           {/* Primary action */}
           <button
             type="button"
-            onClick={() => setShowTxModal(true)}
+            onClick={openNewTxModal}
             className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-sm font-medium text-black transition-opacity hover:opacity-90 active:scale-[0.98] cursor-pointer"
           >
             <Plus className="h-4 w-4" strokeWidth={2.2} />
@@ -819,6 +886,15 @@ export default function FinanceModule({
               <span className="mono-num text-zinc-300">
                 {formatARS(dailyPaceARS)}/día
               </span>
+              {incomeThisMonthARS > 0 && (
+                <>
+                  {' '}
+                  · Ingresos:{' '}
+                  <span className="mono-num text-emerald-400">
+                    +{formatARS(incomeThisMonthARS)}
+                  </span>
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -1035,8 +1111,33 @@ export default function FinanceModule({
       {/* Sub-tab 1: Movimientos (with Category + Wallet filters) */}
       {subTab === 'movimientos' && (
         <div className="space-y-3.5">
-          {/* Category + Wallet Filters */}
+          {/* Flow (Todos/Egresos/Ingresos) + Category + Wallet Filters */}
           <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'all', label: 'Todos' },
+                { id: 'expense', label: 'Egresos' },
+                { id: 'income', label: 'Ingresos' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setFlowFilter(opt.id)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] transition-colors cursor-pointer ${
+                    flowFilter === opt.id
+                      ? opt.id === 'income'
+                        ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300 font-medium'
+                        : opt.id === 'expense'
+                        ? 'border-rose-500/30 bg-rose-500/10 text-rose-300 font-medium'
+                        : 'border-white/30 bg-[#1B1B22] text-white font-medium'
+                      : 'border-[#19191E] bg-[#08080A] text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               <button
                 type="button"
@@ -1118,13 +1219,23 @@ export default function FinanceModule({
                     <span className="text-xs font-medium text-zinc-400">
                       {group.label}
                     </span>
-                    <span className="mono-num text-xs text-zinc-500">
-                      {formatARS(group.totalARS)}
-                    </span>
+                    <div className="mono-num flex items-center gap-2.5 text-xs">
+                      {group.incomeARS > 0 && (
+                        <span className="text-emerald-400">
+                          +{formatARS(group.incomeARS)}
+                        </span>
+                      )}
+                      {group.expenseARS > 0 && (
+                        <span className="text-zinc-500">
+                          -{formatARS(group.expenseARS)}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
                     {group.items.map((tx) => {
+                      const isIncome = tx.type === 'income';
                       const cat =
                         categories[tx.category] ||
                         categories.otros ||
@@ -1140,15 +1251,26 @@ export default function FinanceModule({
                           className="group flex items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[#111115]"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            <CategoryIcon
-                              categoryId={tx.category}
-                              categories={categories}
-                            />
+                            {isIncome ? (
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-400">
+                                <ArrowDownLeft className="h-4 w-4" strokeWidth={2} />
+                              </div>
+                            ) : (
+                              <CategoryIcon
+                                categoryId={tx.category}
+                                categories={categories}
+                              />
+                            )}
                             <div className="min-w-0">
                               <p className="truncate text-sm font-medium text-zinc-100">
                                 {tx.description}
                               </p>
                               <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                {isIncome && (
+                                  <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.2 text-[10px] text-emerald-300">
+                                    Ingreso
+                                  </span>
+                                )}
                                 <span className="text-xs text-zinc-500">
                                   {cat.label}
                                 </span>
@@ -1168,19 +1290,35 @@ export default function FinanceModule({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-3 shrink-0">
-                            <div className="text-right">
-                              <p className="mono-num text-sm font-medium text-white">
+                          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                            <div className="text-right mr-1">
+                              <p
+                                className={`mono-num text-sm font-medium ${
+                                  isIncome ? 'text-emerald-400' : 'text-white'
+                                }`}
+                              >
+                                {isIncome ? '+' : ''}
                                 {tx.currency === 'USD'
                                   ? formatUSD(tx.amount)
                                   : formatARS(tx.amount)}
                               </p>
                               {tx.currency === 'USD' && (
                                 <p className="mono-num text-[11px] text-zinc-500">
+                                  {isIncome ? '+' : ''}
                                   {formatARS(toARS(tx.amount, 'USD'))}
                                 </p>
                               )}
                             </div>
+
+                            <button
+                              type="button"
+                              onClick={() => openEditTxModal(tx)}
+                              className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800/70 hover:text-zinc-200 transition-colors cursor-pointer"
+                              aria-label="Editar movimiento"
+                              title="Editar movimiento"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
 
                             <button
                               type="button"
@@ -1851,38 +1989,78 @@ export default function FinanceModule({
         />
       )}
 
-      {/* Modal: Nuevo movimiento */}
+      {/* Modal: Nuevo / Editar movimiento */}
       {showTxModal && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
-          onClick={() => setShowTxModal(false)}
+          onClick={() => {
+            setShowTxModal(false);
+            setEditingTxId(null);
+          }}
         >
           <div
             className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#24242A] bg-[#0C0C0E] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:pb-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-medium text-white">
-                Nuevo movimiento
+              <h3 className="text-lg text-white">
+                {editingTxId ? 'Editar movimiento' : 'Nuevo movimiento'}
               </h3>
               <button
                 type="button"
-                onClick={() => setShowTxModal(false)}
+                onClick={() => {
+                  setShowTxModal(false);
+                  setEditingTxId(null);
+                }}
                 className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <form onSubmit={handleAddTx} className="space-y-3.5">
+            <form onSubmit={handleSaveTx} className="space-y-3.5">
+              {/* Egreso / Ingreso Toggle */}
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[#1E1E26] bg-[#060608] p-1">
+                <button
+                  type="button"
+                  onClick={() => setTxForm((p) => ({ ...p, type: 'expense' }))}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition-colors cursor-pointer ${
+                    txForm.type !== 'income'
+                      ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                      : 'text-zinc-500 hover:text-zinc-200 border border-transparent'
+                  }`}
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  <span>Egreso (Gasto)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTxForm((p) => ({ ...p, type: 'income' }))}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition-colors cursor-pointer ${
+                    txForm.type === 'income'
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'text-zinc-500 hover:text-zinc-200 border border-transparent'
+                  }`}
+                >
+                  <ArrowDownLeft className="h-3.5 w-3.5" />
+                  <span>Ingreso</span>
+                </button>
+              </div>
+
               <div>
                 <label className="block text-xs text-zinc-400 mb-1.5">
-                  Comercio o descripción
+                  {txForm.type === 'income'
+                    ? 'Origen o concepto'
+                    : 'Comercio o descripción'}
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="Ej. Supermercado Coto"
+                  placeholder={
+                    txForm.type === 'income'
+                      ? 'Ej. Sueldo, Cobro freelance, Transferencia'
+                      : 'Ej. Supermercado Coto'
+                  }
                   value={txForm.description}
                   onChange={(e) =>
                     setTxForm((p) => ({ ...p, description: e.target.value }))
@@ -2021,7 +2199,7 @@ export default function FinanceModule({
                 type="submit"
                 className="w-full rounded-xl bg-white py-3 text-sm font-medium text-black transition-opacity hover:opacity-90 cursor-pointer"
               >
-                Guardar movimiento
+                {editingTxId ? 'Guardar cambios' : 'Guardar movimiento'}
               </button>
             </form>
           </div>

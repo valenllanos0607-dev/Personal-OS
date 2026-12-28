@@ -57,7 +57,7 @@ export function computeWeeklyReviewMetrics({
   const rate = Number(finance?.usdRate) || 1;
   const monthlyBudget = Number(finance?.monthlyBudget) || 0;
   const weekTx = (finance?.transactions || []).filter(
-    (tx) => tx.date >= startISO && tx.date <= todayISO
+    (tx) => tx.date >= startISO && tx.date <= todayISO && tx.type !== 'income'
   );
   const weekSpentARS = weekTx.reduce((sum, tx) => {
     const amt = Number(tx.amount) || 0;

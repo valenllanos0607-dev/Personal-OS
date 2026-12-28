@@ -247,7 +247,7 @@ export default function HomeModule({
 
   // Live connected summary: Finance & Planning
   const spentTodayARS = finance.transactions
-    .filter((tx) => tx.date === todayISO)
+    .filter((tx) => tx.date === todayISO && tx.type !== 'income')
     .reduce(
       (sum, tx) =>
         sum +

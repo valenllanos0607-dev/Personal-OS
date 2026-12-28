@@ -63,21 +63,31 @@ export default function Navigation({
     : null;
 
   const isCloudEnabled = Boolean(cloudSync?.enabled);
+  const isCloudOffline = cloudSync?.isOnline === false;
   const isCloudSyncing = cloudSync?.status === 'syncing';
   const isCloudAlert =
     cloudSync?.status === 'error' || cloudSync?.status === 'conflict';
   const isCloudPending = cloudSync?.status === 'pending';
+
+  const statusLabel = !isCloudEnabled || isCloudOffline
+    ? 'Modo local / Offline'
+    : isCloudSyncing || isCloudPending
+    ? 'Sincronizando...'
+    : isCloudAlert
+    ? 'Error de sync'
+    : 'Sincronizado';
+
   const cloudTitle = !isCloudEnabled
-    ? 'Configurar sincronización PC ↔ Celular'
-    : isCloudSyncing
-    ? 'Sincronizando con la nube...'
+    ? 'Modo local / Offline · Tocá para conectar Supabase'
+    : isCloudOffline
+    ? 'Sin conexión · Guardando en caché local'
+    : isCloudSyncing || isCloudPending
+    ? 'Sincronizando cambios con la nube...'
     : isCloudAlert
     ? cloudSync?.error || 'Revisar sincronización'
-    : isCloudPending
-    ? 'Cambios pendientes · Tocá para sincronizar'
     : cloudSync?.lastSyncedAt
     ? `Sincronizado ${formatTimeHHMM(cloudSync.lastSyncedAt)} · Tocá para actualizar`
-    : 'Sincronizar ahora';
+    : 'Sincronizado · Tocá para actualizar';
 
   return (
     <>
@@ -236,24 +246,20 @@ export default function Navigation({
                   <CloudOff className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                 )}
                 {!collapsed && (
-                  <span className="truncate">
-                    {!isCloudEnabled
-                      ? 'Sync nube'
-                      : isCloudSyncing
-                      ? 'Sincronizando...'
-                      : isCloudAlert
-                      ? 'Error sync'
-                      : isCloudPending
-                      ? 'Guardando...'
-                      : 'Sincronizado'}
-                  </span>
+                  <span className="truncate">{statusLabel}</span>
                 )}
               </span>
-              {!collapsed && isCloudEnabled && cloudSync?.lastSyncedAt && !isCloudSyncing && !isCloudAlert && (
-                <span className="mono-num text-[10px] text-zinc-500 shrink-0">
-                  {formatTimeHHMM(cloudSync.lastSyncedAt)}
-                </span>
-              )}
+              {!collapsed &&
+                isCloudEnabled &&
+                !isCloudOffline &&
+                cloudSync?.lastSyncedAt &&
+                !isCloudSyncing &&
+                !isCloudPending &&
+                !isCloudAlert && (
+                  <span className="mono-num text-[10px] text-zinc-500 shrink-0">
+                    {formatTimeHHMM(cloudSync.lastSyncedAt)}
+                  </span>
+                )}
             </button>
           )}
 

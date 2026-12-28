@@ -40,6 +40,7 @@ import { supportsLocalFolderSync } from '../utils/obsidianSync.js';
 import { WALLET_OPTIONS } from '../utils/walletParser.js';
 import PaymentMethodsEditor from './PaymentMethodsEditor.jsx';
 import CloudSyncCard from './CloudSyncCard.jsx';
+import SupabaseSyncCard from './SupabaseSyncCard.jsx';
 import {
   ACCENT_PALETTE,
   FINANCE_ICON_CHOICES,
@@ -107,6 +108,12 @@ export default function SettingsModule({
   onSyncObsidianGitHub,
   onPickLocalObsidianVault,
   onDisconnectObsidian,
+  supabaseUser,
+  supabaseSyncState,
+  onSyncSupabaseNow,
+  onForcePushSupabase,
+  onForcePullSupabase,
+  onSignOutSupabase,
   cloudSyncConfig,
   setCloudSyncConfig,
   cloudSyncState,
@@ -1685,19 +1692,42 @@ export default function SettingsModule({
       {/* ======================================================= */}
       {section === 'general' && (
         <div className="space-y-4">
+          <SupabaseSyncCard
+            user={supabaseUser}
+            syncState={supabaseSyncState}
+            onSyncNow={onSyncSupabaseNow}
+            onForcePush={onForcePushSupabase}
+            onForcePull={onForcePullSupabase}
+            onSignOut={onSignOutSupabase}
+            onNotify={showNotice}
+          />
+
           {setCloudSyncConfig && (
-            <CloudSyncCard
-              config={cloudSyncConfig}
-              setConfig={setCloudSyncConfig}
-              syncState={cloudSyncState}
-              onConnectAndSync={onConnectCloudSync}
-              onSyncNow={onSyncCloudNow}
-              onForcePush={onForcePushCloud}
-              onForcePull={onForcePullCloud}
-              onDisconnect={onDisconnectCloudSync}
-              onPairWithCode={onPairCloudWithCode}
-              onNotify={showNotice}
-            />
+            <details className="group surface-card overflow-hidden">
+              <summary className="list-none flex items-center justify-between px-5 py-3.5 text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer">
+                <span>Alternativa avanzada: Sync con repositorio privado de GitHub</span>
+                <span className="text-[11px] text-zinc-500 group-open:hidden">
+                  Expandir
+                </span>
+                <span className="text-[11px] text-zinc-500 hidden group-open:inline">
+                  Ocultar
+                </span>
+              </summary>
+              <div className="border-t border-[#18181E]">
+                <CloudSyncCard
+                  config={cloudSyncConfig}
+                  setConfig={setCloudSyncConfig}
+                  syncState={cloudSyncState}
+                  onConnectAndSync={onConnectCloudSync}
+                  onSyncNow={onSyncCloudNow}
+                  onForcePush={onForcePushCloud}
+                  onForcePull={onForcePullCloud}
+                  onDisconnect={onDisconnectCloudSync}
+                  onPairWithCode={onPairCloudWithCode}
+                  onNotify={showNotice}
+                />
+              </div>
+            </details>
           )}
 
           <section className="surface-card p-5 space-y-4">

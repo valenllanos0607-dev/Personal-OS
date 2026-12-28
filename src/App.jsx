@@ -50,6 +50,16 @@ import {
   pushCloudSnapshot,
   testCloudSyncRepo,
 } from './utils/cloudSync.js';
+import { isSupabaseConfigured, supabase } from './lib/supabase.js';
+import {
+  SYNCED_STORE_KEYS,
+  markLocalKeyTimestamp,
+  planOfflineFirstMerge,
+  pullSupabaseStore,
+  readLocalKeyTimestamps,
+  upsertSupabaseStore,
+  writeLocalKeyTimestamps,
+} from './utils/supabaseSync.js';
 import {
   createId,
   getTodayISO,
@@ -162,11 +172,27 @@ export default function App() {
   const [cloudSyncMessage, setCloudSyncMessage] = useState('');
   const [cloudConflict, setCloudConflict] = useState(null);
 
+  // Supabase Auth + offline-first per-key `opus_store` sync
+  const [supabaseUser, setSupabaseUser] = useState(null);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
+  const [supaSyncStatus, setSupaSyncStatus] = useState('idle'); // 'idle' | 'syncing' | 'synced' | 'pending' | 'error'
+  const [supaLastSyncedAt, setSupaLastSyncedAt] = useState(null);
+  const [supaSyncError, setSupaSyncError] = useState('');
+  const [supaSyncMessage, setSupaSyncMessage] = useState('');
+
   const didMountSyncRef = useRef(false);
   const applyingRemoteRef = useRef(false);
   const syncInFlightRef = useRef(false);
   const lastAutoPullRef = useRef(0);
   const cloudSyncRef = useRef({});
+
+  const supaInFlightRef = useRef(false);
+  const supaLastPullRef = useRef(0);
+  const supaDirtyKeysRef = useRef(new Set());
+  const prevStoreValuesRef = useRef(null);
+  const supaRuntimeRef = useRef({});
 
   // Persistent customizable taxonomies
   const [financeCategories, setFinanceCategories] = useLocalStorage(
@@ -1082,29 +1108,350 @@ export default function App() {
     setCloudConflict(null);
   };
 
-  // Watch all domain states to mark local dirty & schedule debounced auto-push
+  // --- Supabase Offline-First Per-Key Sync (`opus_store`) ---
+  const storeValuesByKey = {
+    pos_finance_v1: finance,
+    pos_home_v1: home,
+    pos_workpulse_v1: workPulse,
+    pos_habits_v1: habits,
+    pos_planning_v1: planning,
+    pos_exams_v1: exams,
+    pos_weekly_reviews_v1: weeklyReviews,
+    pos_culture_archive_v1: cultureArchive,
+    pos_night_journal_v1: nightJournal,
+    pos_projects_v1: projects,
+    pos_radar_events_v1: radarEvents,
+    pos_training_v1: trainingLogs,
+    pos_mind_v1: mindNodes,
+    pos_finance_categories_v1: financeCategories,
+    pos_payment_methods_v1: paymentMethods,
+    pos_training_taxonomy_v1: trainingTaxonomy,
+    pos_mind_categories_v1: mindCategories,
+    pos_obsidian_positions_v1: obsidianNodePositions,
+  };
+
+  const storeSettersByKey = {
+    pos_finance_v1: setFinance,
+    pos_home_v1: setHome,
+    pos_workpulse_v1: setWorkPulse,
+    pos_habits_v1: setHabits,
+    pos_planning_v1: setPlanning,
+    pos_exams_v1: setExams,
+    pos_weekly_reviews_v1: setWeeklyReviews,
+    pos_culture_archive_v1: setCultureArchive,
+    pos_night_journal_v1: setNightJournal,
+    pos_projects_v1: setProjects,
+    pos_radar_events_v1: setRadarEvents,
+    pos_training_v1: setTrainingLogs,
+    pos_mind_v1: setMindNodes,
+    pos_finance_categories_v1: setFinanceCategories,
+    pos_payment_methods_v1: setPaymentMethods,
+    pos_training_taxonomy_v1: setTrainingTaxonomy,
+    pos_mind_categories_v1: setMindCategories,
+    pos_obsidian_positions_v1: setObsidianNodePositions,
+  };
+
+  const applySupabaseRowsLocally = (toApplyLocally) => {
+    const keys = Object.keys(toApplyLocally);
+    if (keys.length === 0) return;
+
+    applyingRemoteRef.current = true;
+    const nextTs = readLocalKeyTimestamps();
+    const nextPrev = { ...(prevStoreValuesRef.current || storeValuesByKey) };
+
+    for (const key of keys) {
+      const setter = storeSettersByKey[key];
+      const entry = toApplyLocally[key];
+      if (setter && entry && entry.data !== undefined) {
+        setter(entry.data);
+        nextPrev[key] = entry.data;
+        nextTs[key] = entry.updated_at || new Date().toISOString();
+      }
+    }
+
+    prevStoreValuesRef.current = nextPrev;
+    writeLocalKeyTimestamps(nextTs);
+  };
+
+  const runSupabaseSync = async ({
+    direction = 'merge', // 'merge' | 'pull' | 'push'
+    userOverride = null,
+    silent = false,
+  } = {}) => {
+    if (!isSupabaseConfigured || !supabase) return false;
+    const activeUser = userOverride || supaRuntimeRef.current.user;
+    if (!activeUser?.id) return false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setSupaSyncStatus('idle');
+      return false;
+    }
+    if (supaInFlightRef.current) return false;
+
+    supaInFlightRef.current = true;
+    setSupaSyncStatus('syncing');
+    setSupaSyncError('');
+    if (!silent) setSupaSyncMessage('');
+
+    try {
+      const { rowsByKey } =
+        direction === 'push'
+          ? { rowsByKey: {} }
+          : await pullSupabaseStore(activeUser.id);
+
+      const localTimestamps = readLocalKeyTimestamps();
+      const { toApplyLocally, toPushRemotely } = planOfflineFirstMerge({
+        localValuesByKey: supaRuntimeRef.current.storeValues,
+        remoteRowsByKey: rowsByKey,
+        localTimestamps,
+        forceDirection: direction,
+      });
+
+      const appliedCount = Object.keys(toApplyLocally).length;
+      if (appliedCount > 0) {
+        applySupabaseRowsLocally(toApplyLocally);
+      }
+
+      if (toPushRemotely.length > 0) {
+        const res = await upsertSupabaseStore(activeUser.id, toPushRemotely);
+        const tsMap = readLocalKeyTimestamps();
+        for (const item of toPushRemotely) {
+          tsMap[item.key] = item.updated_at || res.updatedAt;
+          supaDirtyKeysRef.current.delete(item.key);
+        }
+        writeLocalKeyTimestamps(tsMap);
+      }
+
+      const nowISO = new Date().toISOString();
+      setSupaLastSyncedAt(nowISO);
+      setSupaSyncStatus('synced');
+
+      if (!silent) {
+        if (direction === 'pull') {
+          setSupaSyncMessage(
+            appliedCount > 0
+              ? `Se descargaron ${appliedCount} módulos desde Supabase.`
+              : 'No había datos nuevos en la nube.'
+          );
+          setToast('Datos actualizados desde Supabase.');
+        } else if (direction === 'push') {
+          setSupaSyncMessage(
+            `Se subieron ${toPushRemotely.length} módulos a Supabase.`
+          );
+          setToast('Todos los datos subidos a Supabase.');
+        } else {
+          setSupaSyncMessage(
+            appliedCount > 0 || toPushRemotely.length > 0
+              ? `Sincronizado (${appliedCount} bajados · ${toPushRemotely.length} subidos).`
+              : 'Todo al día con Supabase.'
+          );
+          if (appliedCount > 0) {
+            setToast('Opus sincronizado con tu nube de Supabase.');
+          }
+        }
+      }
+      return true;
+    } catch (err) {
+      setSupaSyncStatus('error');
+      setSupaSyncError(err?.message || 'Error al sincronizar con Supabase.');
+      return false;
+    } finally {
+      supaInFlightRef.current = false;
+    }
+  };
+
+  const pushDirtySupabaseKeys = async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+    const activeUser = supaRuntimeRef.current.user;
+    if (!activeUser?.id) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (supaInFlightRef.current) return;
+
+    const dirtyKeys = Array.from(supaDirtyKeysRef.current);
+    if (dirtyKeys.length === 0) return;
+
+    supaInFlightRef.current = true;
+    setSupaSyncStatus('syncing');
+    setSupaSyncError('');
+
+    try {
+      const tsMap = readLocalKeyTimestamps();
+      const entries = dirtyKeys
+        .map((key) => ({
+          key,
+          data: supaRuntimeRef.current.storeValues[key],
+          updated_at: tsMap[key] || new Date().toISOString(),
+        }))
+        .filter((e) => e.data !== undefined);
+
+      if (entries.length > 0) {
+        await upsertSupabaseStore(activeUser.id, entries);
+        for (const e of entries) {
+          supaDirtyKeysRef.current.delete(e.key);
+        }
+      }
+
+      setSupaLastSyncedAt(new Date().toISOString());
+      setSupaSyncStatus('synced');
+    } catch (err) {
+      setSupaSyncStatus('error');
+      setSupaSyncError(err?.message || 'Error al guardar en Supabase.');
+    } finally {
+      supaInFlightRef.current = false;
+    }
+  };
+
+  const handleSignOutSupabase = async () => {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setSupabaseUser(null);
+    setSupaSyncStatus('idle');
+    setSupaSyncError('');
+    setSupaSyncMessage('');
+    setToast('Sesión cerrada. Tus datos locales siguen guardados.');
+  };
+
+  supaRuntimeRef.current = {
+    user: supabaseUser,
+    storeValues: storeValuesByKey,
+    runSupabaseSync,
+    pushDirtySupabaseKeys,
+  };
+
+  // Track browser online / offline status
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Listen to Supabase Auth session (initial load + login/logout + Magic Link callback)
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let active = true;
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      const u = data?.session?.user || null;
+      setSupabaseUser(u);
+      if (u) {
+        supaRuntimeRef.current.runSupabaseSync({
+          direction: 'merge',
+          userOverride: u,
+          silent: true,
+        });
+      }
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange(
+      (event, session) => {
+        if (!active) return;
+        const u = session?.user || null;
+        setSupabaseUser(u);
+        if (event === 'SIGNED_IN' && u) {
+          supaRuntimeRef.current.runSupabaseSync({
+            direction: 'merge',
+            userOverride: u,
+            silent: false,
+          });
+        } else if (event === 'SIGNED_OUT') {
+          setSupaSyncStatus('idle');
+          setSupaSyncError('');
+        }
+      }
+    );
+
+    return () => {
+      active = false;
+      listener?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  // Sync Supabase automatically on tab focus & online reconnect (throttled 8s)
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase || !supabaseUser?.id) return;
+
+    const triggerSupaCheck = () => {
+      const now = Date.now();
+      if (now - supaLastPullRef.current < 8000) return;
+      supaLastPullRef.current = now;
+      supaRuntimeRef.current.runSupabaseSync({
+        direction: 'merge',
+        silent: true,
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerSupaCheck();
+    };
+
+    window.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', triggerSupaCheck);
+    return () => {
+      window.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', triggerSupaCheck);
+    };
+  }, [supabaseUser?.id]);
+
+  // Watch all domain states to mark changed keys & debounce background push (1.5s Supabase / 3.5s GitHub)
   useEffect(() => {
     if (!didMountSyncRef.current) {
       didMountSyncRef.current = true;
+      prevStoreValuesRef.current = { ...storeValuesByKey };
       return;
     }
     if (applyingRemoteRef.current) {
       applyingRemoteRef.current = false;
+      prevStoreValuesRef.current = { ...storeValuesByKey };
       return;
     }
-    const dirtyAt = new Date().toISOString();
-    setCloudSyncMeta((prev) => ({ ...prev, localDirtyAt: dirtyAt }));
+
+    const nowISO = new Date().toISOString();
+    const prevMap = prevStoreValuesRef.current || {};
+    const changedKeys = [];
+    for (const key of SYNCED_STORE_KEYS) {
+      if (prevMap[key] !== storeValuesByKey[key]) {
+        changedKeys.push(key);
+        markLocalKeyTimestamp(key, nowISO);
+        supaDirtyKeysRef.current.add(key);
+      }
+    }
+    prevStoreValuesRef.current = { ...storeValuesByKey };
+
+    let supaTimer = null;
+    if (
+      changedKeys.length > 0 &&
+      isSupabaseConfigured &&
+      supabase &&
+      supabaseUser?.id
+    ) {
+      setSupaSyncStatus((cur) => (cur === 'syncing' ? cur : 'pending'));
+      supaTimer = window.setTimeout(() => {
+        supaRuntimeRef.current.pushDirtySupabaseKeys();
+      }, 1500);
+    }
+
+    let ghTimer = null;
+    setCloudSyncMeta((prev) => ({ ...prev, localDirtyAt: nowISO }));
     if (
       cloudSyncConfig?.enabled &&
       cloudSyncConfig?.autoSync !== false &&
       cloudSyncConfig?.token
     ) {
       setCloudSyncStatus((cur) => (cur === 'syncing' ? cur : 'pending'));
-      const timer = window.setTimeout(() => {
+      ghTimer = window.setTimeout(() => {
         cloudSyncRef.current.runCloudSync({ mode: 'auto', silent: true });
       }, 3500);
-      return () => window.clearTimeout(timer);
     }
+
+    return () => {
+      if (supaTimer) window.clearTimeout(supaTimer);
+      if (ghTimer) window.clearTimeout(ghTimer);
+    };
   }, [
     finance,
     home,
@@ -1124,6 +1471,7 @@ export default function App() {
     trainingTaxonomy,
     mindCategories,
     obsidianNodePositions,
+    supabaseUser?.id,
   ]);
 
   // Auto-pull on startup, returning to tab/app, or coming back online
@@ -1328,8 +1676,18 @@ export default function App() {
     lastMessage: obsidianMessage,
   };
 
+  const supabaseSyncStateObj = {
+    enabled: Boolean(isSupabaseConfigured && supabaseUser?.id),
+    isOnline,
+    status: supaSyncStatus,
+    lastSyncedAt: supaLastSyncedAt,
+    error: supaSyncError,
+    lastMessage: supaSyncMessage,
+  };
+
   const cloudSyncStateObj = {
     enabled: Boolean(cloudSyncConfig?.enabled && cloudSyncConfig?.token),
+    isOnline,
     status: cloudSyncStatus,
     lastSyncedAt: cloudSyncMeta?.lastSyncedAt || null,
     error: cloudSyncError,
@@ -1337,7 +1695,20 @@ export default function App() {
     conflict: cloudConflict,
   };
 
+  // Unified status indicator for Sidebar & Mobile Top Bar (prefers Supabase when logged in)
+  const activeSidebarSyncState = supabaseSyncStateObj.enabled
+    ? supabaseSyncStateObj
+    : cloudSyncStateObj;
+
   const handleQuickCloudSyncClick = () => {
+    if (supabaseSyncStateObj.enabled) {
+      if (supaSyncStatus === 'error' || !isOnline) {
+        handleNavigate('ajustes', 'general');
+        return;
+      }
+      runSupabaseSync({ direction: 'merge', silent: false });
+      return;
+    }
     if (
       !cloudSyncStateObj.enabled ||
       cloudSyncStatus === 'error' ||
@@ -1358,7 +1729,7 @@ export default function App() {
         activePulseElapsed={activePulseElapsed}
         collapsed={Boolean(sidebarCollapsed)}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
-        cloudSync={cloudSyncStateObj}
+        cloudSync={activeSidebarSyncState}
         onCloudSyncClick={handleQuickCloudSyncClick}
       />
 
@@ -1485,6 +1856,18 @@ export default function App() {
               onSyncObsidianGitHub={() => handleSyncObsidianGitHub(false)}
               onPickLocalObsidianVault={handlePickLocalObsidianVault}
               onDisconnectObsidian={handleDisconnectObsidian}
+              supabaseUser={supabaseUser}
+              supabaseSyncState={supabaseSyncStateObj}
+              onSyncSupabaseNow={() =>
+                runSupabaseSync({ direction: 'merge', silent: false })
+              }
+              onForcePushSupabase={() =>
+                runSupabaseSync({ direction: 'push', silent: false })
+              }
+              onForcePullSupabase={() =>
+                runSupabaseSync({ direction: 'pull', silent: false })
+              }
+              onSignOutSupabase={handleSignOutSupabase}
               cloudSyncConfig={cloudSyncConfig}
               setCloudSyncConfig={setCloudSyncConfig}
               cloudSyncState={cloudSyncStateObj}
