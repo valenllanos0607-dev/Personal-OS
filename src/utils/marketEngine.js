@@ -8,6 +8,20 @@ export const FINNHUB_LOCAL_KEY_STORAGE = 'pos_finnhub_api_key_v1';
 export const TICKER_CACHE_TTL_MS = 90 * 1000; // 90s per-ticker TTL
 export const SMART_POLL_INTERVAL_MS = 2 * 60 * 1000; // 2 min polling while market open
 
+export const FIXED_INCOME_TYPES = new Set(['bonos', 'corporativos', 'letras']);
+
+export const DATA912_ENDPOINTS = {
+  arg_bonds: 'https://data912.com/live/arg_bonds',
+  arg_corp: 'https://data912.com/live/arg_corp',
+  arg_notes: 'https://data912.com/live/arg_notes',
+};
+
+const ASSET_TYPE_TO_DATA912_PANEL = {
+  bonos: 'arg_bonds',
+  corporativos: 'arg_corp',
+  letras: 'arg_notes',
+};
+
 /**
  * Built-in reference ratios (CEDEARs per 1 US share) for common Argentine CEDEARs.
  * Used as smart defaults; users can always override per asset.
@@ -120,12 +134,32 @@ export const COMMON_CEDEAR_RATIOS = {
  * Clean ticker symbol for US quotes (strips `.BA` suffix if present).
  */
 export function normalizeUsTicker(raw = '') {
-  const cleaned = String(raw || '')
+  return String(raw || '')
     .toUpperCase()
     .trim()
     .replace(/\.BA$/i, '')
     .replace(/[^A-Z0-9.-]/g, '');
-  return cleaned;
+}
+
+/**
+ * Clean ticker symbol for BYMA / Data912 fixed income quotes (strips `.BA`).
+ */
+export function normalizeBymaTicker(raw = '') {
+  return String(raw || '')
+    .toUpperCase()
+    .trim()
+    .replace(/\.BA$/i, '')
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Returns true if the asset's price is expressed per 100 nominales (BYMA standard for Bonos / ONs / Letras).
+ * Defaults to `true` for fixed income assets unless explicitly turned off by the user.
+ */
+export function isAssetQuotedPer100(asset) {
+  if (!asset) return false;
+  if (typeof asset.quotePer100 === 'boolean') return asset.quotePer100;
+  return FIXED_INCOME_TYPES.has(asset.assetType);
 }
 
 /**
@@ -135,7 +169,6 @@ export function suggestCedearRatio(ticker = '') {
   const sym = normalizeUsTicker(ticker);
   if (!sym) return null;
   if (COMMON_CEDEAR_RATIOS[sym]) return COMMON_CEDEAR_RATIOS[sym];
-  // Handle common Argentine species D/C suffix on 5-letter CEDEARs (e.g. AAPLD -> AAPL)
   if (sym.length >= 4 && (sym.endsWith('D') || sym.endsWith('C'))) {
     const base = sym.slice(0, -1);
     if (COMMON_CEDEAR_RATIOS[base]) return COMMON_CEDEAR_RATIOS[base];
@@ -148,7 +181,9 @@ export function suggestCedearRatio(ticker = '') {
  */
 export function readLocalFinnhubKey() {
   try {
-    return String(window.localStorage.getItem(FINNHUB_LOCAL_KEY_STORAGE) || '').trim();
+    return String(
+      window.localStorage.getItem(FINNHUB_LOCAL_KEY_STORAGE) || ''
+    ).trim();
   } catch {
     return '';
   }
@@ -177,11 +212,7 @@ export function getFinnhubApiKey() {
   return readLocalFinnhubKey();
 }
 
-/**
- * Detects whether BYMA / US equities overlap trading window is currently open:
- * Monday to Friday, 10:30 to 18:00 Argentina time (UTC-3, America/Argentina/Buenos_Aires).
- */
-export function getArgentinaMarketStatus(now = new Date()) {
+function getArgentinaClockParts(now = new Date()) {
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/Argentina/Buenos_Aires',
@@ -199,49 +230,72 @@ export function getArgentinaMarketStatus(now = new Date()) {
     const weekday = map.weekday || '';
     const hour = Number.parseInt(map.hour, 10) || 0;
     const minute = Number.parseInt(map.minute, 10) || 0;
-    const totalMinutes = hour * 60 + minute;
-
     const isWeekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].includes(weekday);
-    const isWithinHours = totalMinutes >= 10 * 60 + 30 && totalMinutes < 18 * 60;
-    const isOpen = isWeekday && isWithinHours;
-
-    const arTimeStr = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-
     return {
-      isOpen,
       isWeekday,
-      arTimeStr,
-      label: isOpen
-        ? 'Mercado abierto · En vivo'
-        : 'Mercado cerrado · Último cierre',
-      shortLabel: isOpen ? 'Mercado abierto' : 'Mercado cerrado · Último cierre',
-      detail: isOpen
-        ? 'Actualización automática cada 2 min (AR 10:30–18:00)'
-        : 'Usando último cierre cacheado · Cripto 24/7',
+      hour,
+      minute,
+      totalMinutes: hour * 60 + minute,
+      arTimeStr: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
     };
   } catch {
-    // Fallback using fixed UTC-3 offset
     const utcMs = now.getTime() + now.getTimezoneOffset() * 60000;
     const arDate = new Date(utcMs - 3 * 3600000);
     const day = arDate.getDay();
-    const totalMinutes = arDate.getHours() * 60 + arDate.getMinutes();
-    const isOpen =
-      day >= 1 && day <= 5 && totalMinutes >= 10 * 60 + 30 && totalMinutes < 18 * 60;
+    const hour = arDate.getHours();
+    const minute = arDate.getMinutes();
     return {
-      isOpen,
       isWeekday: day >= 1 && day <= 5,
-      arTimeStr: `${String(arDate.getHours()).padStart(2, '0')}:${String(
-        arDate.getMinutes()
-      ).padStart(2, '0')}`,
-      label: isOpen
-        ? 'Mercado abierto · En vivo'
-        : 'Mercado cerrado · Último cierre',
-      shortLabel: isOpen ? 'Mercado abierto' : 'Mercado cerrado · Último cierre',
-      detail: isOpen
-        ? 'Actualización automática cada 2 min'
-        : 'Usando último cierre cacheado · Cripto 24/7',
+      hour,
+      minute,
+      totalMinutes: hour * 60 + minute,
+      arTimeStr: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
     };
   }
+}
+
+/**
+ * Detects BYMA local fixed-income session hours:
+ * Monday to Friday, 11:00 to 17:00 Argentina time (UTC-3).
+ */
+export function getBymaMarketStatus(now = new Date()) {
+  const { isWeekday, totalMinutes, arTimeStr } = getArgentinaClockParts(now);
+  const isOpen = isWeekday && totalMinutes >= 11 * 60 && totalMinutes < 17 * 60;
+  return {
+    isOpen,
+    isWeekday,
+    arTimeStr,
+    label: isOpen ? 'Rueda BYMA abierta' : 'BYMA cerrada · Último cierre',
+    shortLabel: isOpen ? 'BYMA abierta' : 'BYMA cerrada',
+  };
+}
+
+/**
+ * Detects whether US / CEDEAR trading window (10:30–18:00 AR) or BYMA (11:00–17:00 AR) is open.
+ */
+export function getArgentinaMarketStatus(now = new Date()) {
+  const { isWeekday, totalMinutes, arTimeStr } = getArgentinaClockParts(now);
+  const isOpen =
+    isWeekday && totalMinutes >= 10 * 60 + 30 && totalMinutes < 18 * 60;
+  const bymaOpen =
+    isWeekday && totalMinutes >= 11 * 60 && totalMinutes < 17 * 60;
+
+  return {
+    isOpen,
+    bymaOpen,
+    isWeekday,
+    arTimeStr,
+    label: isOpen
+      ? 'Mercado abierto · En vivo'
+      : 'Mercado cerrado · Último cierre',
+    shortLabel: isOpen ? 'Mercado abierto' : 'Mercado cerrado · Último cierre',
+    bymaLabel: bymaOpen ? 'BYMA 11–17h en vivo' : 'BYMA cerrada',
+    detail: isOpen
+      ? `Actualización cada 2 min · USA 10:30–18:00 · BYMA ${
+          bymaOpen ? 'abierta (11–17h)' : 'fuera de rueda (11–17h)'
+        }`
+      : 'Usando último cierre cacheado · Cripto 24/7',
+  };
 }
 
 export function createEmptyQuoteCache() {
@@ -295,21 +349,28 @@ export function resolveAssetRoute(asset) {
   if (asset.assetType === 'cripto') {
     const cgId = resolveCoinGeckoId(asset.ticker, asset.coinGeckoId);
     return cgId
-      ? { route: 'coingecko', id: cgId, cacheKey: quoteCacheKey('coingecko', cgId) }
+      ? {
+          route: 'coingecko',
+          id: cgId,
+          cacheKey: quoteCacheKey('coingecko', cgId),
+        }
       : { route: 'manual' };
   }
 
   if (asset.assetType === 'accion_usa') {
     const sym = normalizeUsTicker(asset.underlyingTicker || asset.ticker);
     return sym
-      ? { route: 'finnhub', symbol: sym, cacheKey: quoteCacheKey('finnhub', sym) }
+      ? {
+          route: 'finnhub',
+          symbol: sym,
+          cacheKey: quoteCacheKey('finnhub', sym),
+        }
       : { route: 'manual' };
   }
 
   if (asset.assetType === 'cedear') {
     const rawUnderlying = asset.underlyingTicker || asset.ticker;
     let sym = normalizeUsTicker(rawUnderlying);
-    // If user wrote AAPLD/AMZND without explicit underlyingTicker, infer US base ticker
     if (
       !asset.underlyingTicker &&
       sym.length >= 4 &&
@@ -333,17 +394,27 @@ export function resolveAssetRoute(asset) {
     return { route: 'manual' };
   }
 
-  // Local stocks (.BA), sovereign bonds, ONs, LECAPs -> ready for future Yahoo Finance Edge Function proxy
-  if (
-    asset.assetType === 'accion_ar' ||
-    asset.assetType === 'bonos' ||
-    asset.assetType === 'corporativos' ||
-    asset.assetType === 'letras'
-  ) {
-    const localTicker = String(asset.ticker || '').toUpperCase().trim();
+  // Argentine Fixed Income (Bonos soberanos, ONs, Letras/Lecaps) via Data912
+  if (FIXED_INCOME_TYPES.has(asset.assetType)) {
+    const sym = normalizeBymaTicker(asset.ticker);
+    const panel = ASSET_TYPE_TO_DATA912_PANEL[asset.assetType] || 'arg_bonds';
+    if (sym) {
+      return {
+        route: 'data912',
+        panel,
+        symbol: sym,
+        cacheKey: quoteCacheKey('data912', sym),
+      };
+    }
+    return { route: 'manual' };
+  }
+
+  // Local stocks (.BA) -> ready for future Yahoo Finance Edge Function proxy
+  if (asset.assetType === 'accion_ar') {
+    const localTicker = normalizeBymaTicker(asset.ticker);
     return {
       route: 'local_proxy',
-      symbol: localTicker ? (localTicker.endsWith('.BA') ? localTicker : `${localTicker}.BA`) : '',
+      symbol: localTicker ? `${localTicker}.BA` : '',
       cacheKey: localTicker ? quoteCacheKey('yahoo_ba', localTicker) : null,
     };
   }
@@ -353,7 +424,6 @@ export function resolveAssetRoute(asset) {
 
 /**
  * Fetches a single US stock / ETF quote from Finnhub free API.
- * Endpoint: https://finnhub.io/api/v1/quote?symbol=...&token=...
  */
 export async function fetchFinnhubQuote(symbol, apiKey) {
   const sym = normalizeUsTicker(symbol);
@@ -375,7 +445,6 @@ export async function fetchFinnhubQuote(symbol, apiKey) {
   }
 
   const data = await res.json();
-  // Finnhub returns c=current, d=change, dp=percent change, pc=prev close
   const price = Number(data?.c);
   if (!Number.isFinite(price) || price <= 0) {
     return null;
@@ -398,17 +467,85 @@ export async function fetchFinnhubQuote(symbol, apiKey) {
 }
 
 /**
- * Optional future adapter for Argentine local equities/bonds (.BA) via a
+ * Fetches a public Data912 fixed-income JSON panel (`arg_bonds`, `arg_corp`, `arg_notes`)
+ * and returns a map indexed by uppercase BYMA symbol.
+ * Resilient to CORS / network errors (throws a descriptive error caught by caller).
+ */
+export async function fetchData912Panel(panelId) {
+  const url = DATA912_ENDPOINTS[panelId];
+  if (!url) return {};
+
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller
+    ? window.setTimeout(() => controller.abort(), 9000)
+    : null;
+
+  try {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      mode: 'cors',
+      signal: controller?.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Data912 ${panelId} HTTP ${res.status}`);
+    }
+    const list = await res.json();
+    if (!Array.isArray(list)) {
+      throw new Error(`Data912 ${panelId} formato inesperado`);
+    }
+
+    const fetchedAt = new Date().toISOString();
+    const bySymbol = {};
+
+    for (const row of list) {
+      const sym = normalizeBymaTicker(row?.symbol || row?.ticker || '');
+      if (!sym) continue;
+      // Data912 live rows use `c` (last trade), falling back to `px_bid` / `px_ask`
+      const rawPrice =
+        Number(row?.c) > 0
+          ? Number(row.c)
+          : Number(row?.px_bid) > 0
+          ? Number(row.px_bid)
+          : Number(row?.px_ask) > 0
+          ? Number(row.px_ask)
+          : 0;
+
+      if (!(rawPrice > 0)) continue;
+
+      const pct = Number(row?.pct_change);
+      bySymbol[sym] = {
+        symbol: sym,
+        provider: 'data912',
+        panel: panelId,
+        price: rawPrice,
+        prevClose: null,
+        changeAbs: null,
+        changePct: Number.isFinite(pct) ? pct : 0,
+        bid: Number(row?.px_bid) > 0 ? Number(row.px_bid) : null,
+        ask: Number(row?.px_ask) > 0 ? Number(row.px_ask) : null,
+        volume: Number(row?.v) > 0 ? Number(row.v) : null,
+        fetchedAt,
+      };
+    }
+
+    return bySymbol;
+  } finally {
+    if (timeoutId) window.clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Optional future adapter for Argentine local equities (.BA) via a
  * Supabase Edge Function proxying Yahoo Finance.
- * Set `VITE_YAHOO_PROXY_URL` when deployed (returns `{ price, prevClose, changePct, currency }`).
  */
 export async function fetchLocalYahooProxyQuote(symbol) {
   const proxyUrl = String(import.meta.env.VITE_YAHOO_PROXY_URL || '').trim();
   if (!proxyUrl || !symbol) return null;
 
-  const url = `${proxyUrl}${proxyUrl.includes('?') ? '&' : '?'}symbol=${encodeURIComponent(
-    symbol
-  )}`;
+  const url = `${proxyUrl}${
+    proxyUrl.includes('?') ? '&' : '?'
+  }symbol=${encodeURIComponent(symbol)}`;
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) return null;
   const data = await res.json();
@@ -430,12 +567,10 @@ export async function fetchLocalYahooProxyQuote(symbol) {
 /**
  * Smart quote refresh orchestrator:
  * - Crypto (CoinGecko): updates 24/7 respecting 90s per-ticker TTL.
- * - US Stocks & CEDEAR underlyings (Finnhub):
- *   - If market is OPEN: refreshes respecting 90s TTL (or forced).
- *   - If market is CLOSED: serves cached last close from localStorage/Supabase,
- *     only calling Finnhub when `force=true` or when a ticker has no cached price yet.
- * - Local `.BA` assets: uses optional Yahoo Finance Edge Function proxy if configured,
- *   otherwise keeps quick manual price editing untouched.
+ * - US Stocks & CEDEAR underlyings (Finnhub): 10:30–18:00 AR (or force / no cache yet).
+ * - Fixed Income BYMA (Data912 `arg_bonds`, `arg_corp`, `arg_notes`):
+ *   11:00–17:00 AR (or force / no cache yet), 90s TTL, resilient CORS fallback.
+ * - Local `.BA` equities: optional Yahoo Finance Edge Function proxy.
  */
 export async function refreshPortfolioQuotes({
   assets = [],
@@ -448,6 +583,7 @@ export async function refreshPortfolioQuotes({
       : readMarketQuotesCache();
   const nextQuotes = { ...(baseCache.quotes || {}) };
   const marketStatus = getArgentinaMarketStatus();
+  const bymaStatus = getBymaMarketStatus();
   const finnhubKey = getFinnhubApiKey();
   const hasYahooProxy = Boolean(
     String(import.meta.env.VITE_YAHOO_PROXY_URL || '').trim()
@@ -455,6 +591,7 @@ export async function refreshPortfolioQuotes({
 
   const cryptoIdsToFetch = new Set();
   const finnhubSymbolsToFetch = new Set();
+  const data912PanelsToFetch = new Map(); // panelId -> Set<symbol>
   const yahooLocalToFetch = new Set();
 
   let hasFinnhubAssets = false;
@@ -486,7 +623,6 @@ export async function refreshPortfolioQuotes({
         continue;
       }
 
-      // Market closed & we already have a cached last-close quote -> serve cache
       if (!marketStatus.isOpen && !force && hasCachedPrice) {
         cachedCount += 1;
         continue;
@@ -498,12 +634,34 @@ export async function refreshPortfolioQuotes({
       continue;
     }
 
+    if (routed.route === 'data912' && routed.symbol) {
+      const existing = nextQuotes[routed.cacheKey];
+      const hasCachedPrice = Boolean(existing && Number(existing.price) > 0);
+
+      if (!force && isQuoteFresh(existing)) {
+        cachedCount += 1;
+        continue;
+      }
+
+      // BYMA fixed-income hours: 11:00–17:00 AR
+      if (!bymaStatus.isOpen && !force && hasCachedPrice) {
+        cachedCount += 1;
+        continue;
+      }
+
+      if (!data912PanelsToFetch.has(routed.panel)) {
+        data912PanelsToFetch.set(routed.panel, new Set());
+      }
+      data912PanelsToFetch.get(routed.panel).add(routed.symbol);
+      continue;
+    }
+
     if (routed.route === 'local_proxy' && hasYahooProxy && routed.symbol) {
       const existing = nextQuotes[routed.cacheKey];
       const hasCachedPrice = Boolean(existing && Number(existing.price) > 0);
       if (!force && isQuoteFresh(existing)) {
         cachedCount += 1;
-      } else if (!marketStatus.isOpen && !force && hasCachedPrice) {
+      } else if (!bymaStatus.isOpen && !force && hasCachedPrice) {
         cachedCount += 1;
       } else {
         yahooLocalToFetch.add({
@@ -546,7 +704,38 @@ export async function refreshPortfolioQuotes({
     }
   }
 
-  // 2. Finnhub US equities / ETFs / CEDEAR underlying batch (gentle concurrency = 3)
+  // 2. Data912 BYMA Fixed Income panels (1 lightweight request per needed panel, resilient CORS fallback)
+  if (data912PanelsToFetch.size > 0) {
+    const panelEntries = Array.from(data912PanelsToFetch.entries());
+    const settled = await Promise.allSettled(
+      panelEntries.map(([panelId]) => fetchData912Panel(panelId))
+    );
+    let data912Failed = false;
+
+    settled.forEach((result, idx) => {
+      const [, neededSymbols] = panelEntries[idx];
+      if (result.status === 'fulfilled' && result.value) {
+        const panelMap = result.value;
+        for (const sym of neededSymbols) {
+          const match = panelMap[sym];
+          if (match && Number(match.price) > 0) {
+            nextQuotes[quoteCacheKey('data912', sym)] = match;
+            fetchedCount += 1;
+          }
+        }
+      } else {
+        data912Failed = true;
+      }
+    });
+
+    if (data912Failed) {
+      errors.push(
+        'Data912 no disponible (red o CORS) · usando caché / precio manual.'
+      );
+    }
+  }
+
+  // 3. Finnhub US equities / ETFs / CEDEAR underlying batch (concurrency = 3)
   const finnhubList = Array.from(finnhubSymbolsToFetch);
   if (finnhubList.length > 0 && finnhubKey) {
     const chunkSize = 3;
@@ -572,7 +761,7 @@ export async function refreshPortfolioQuotes({
     }
   }
 
-  // 3. Optional Supabase Edge Function Yahoo Finance proxy for `.BA` assets
+  // 4. Optional Supabase Edge Function Yahoo Finance proxy for `.BA` equities
   if (yahooLocalToFetch.size > 0) {
     const entries = Array.from(yahooLocalToFetch);
     const settled = await Promise.allSettled(
@@ -602,6 +791,7 @@ export async function refreshPortfolioQuotes({
     cache: nextCache,
     cryptoPricesMap,
     marketStatus,
+    bymaStatus,
     fetchedCount,
     cachedCount,
     missingFinnhubKey: hasFinnhubAssets && !finnhubKey,
@@ -611,11 +801,6 @@ export async function refreshPortfolioQuotes({
 
 /**
  * Resolves the effective live/cached quote for a single asset.
- * Handles:
- * - Cripto (CoinGecko USD 24/7)
- * - Acciones USA / ETFs (Finnhub USD)
- * - CEDEARs: `(Precio USA * Dolar CCL) / Ratio` in ARS (or `Precio USA / Ratio` if held in USD)
- * - Local proxy `.BA` if cached
  */
 export function resolveAssetLiveQuote(
   asset,
@@ -625,6 +810,8 @@ export function resolveAssetLiveQuote(
   marketStatusOverride = null
 ) {
   if (!asset) return null;
+  if (asset.manualPriceOverride) return null;
+
   const quotes = marketQuotes?.quotes || {};
   const status = marketStatusOverride || getArgentinaMarketStatus();
   const routed = resolveAssetRoute(asset);
@@ -655,6 +842,28 @@ export function resolveAssetLiveQuote(
         provider: 'coingecko',
         fetchedAt: null,
         isMarketClosed: false,
+      };
+    }
+    return null;
+  }
+
+  if (routed.route === 'data912') {
+    const q = quotes[routed.cacheKey];
+    if (q && Number(q.price) > 0) {
+      const bymaOpen =
+        typeof status.bymaOpen === 'boolean'
+          ? status.bymaOpen
+          : getBymaMarketStatus().isOpen;
+      return {
+        price: Number(q.price),
+        changePct: Number(q.changePct) || 0,
+        currency: asset.currency || 'ARS',
+        source: bymaOpen ? 'live' : 'cached',
+        provider: 'data912',
+        panel: routed.panel,
+        symbol: routed.symbol,
+        fetchedAt: q.fetchedAt,
+        isMarketClosed: !bymaOpen,
       };
     }
     return null;
@@ -706,15 +915,19 @@ export function resolveAssetLiveQuote(
   if (routed.route === 'local_proxy' && routed.cacheKey) {
     const q = quotes[routed.cacheKey];
     if (q && Number(q.price) > 0) {
+      const bymaOpen =
+        typeof status.bymaOpen === 'boolean'
+          ? status.bymaOpen
+          : getBymaMarketStatus().isOpen;
       return {
         price: Number(q.price),
         changePct: Number(q.changePct) || 0,
         currency: q.currency || asset.currency || 'ARS',
-        source: status.isOpen ? 'live' : 'cached',
+        source: bymaOpen ? 'live' : 'cached',
         provider: 'yahoo_ba',
         symbol: routed.symbol,
         fetchedAt: q.fetchedAt,
-        isMarketClosed: !status.isOpen,
+        isMarketClosed: !bymaOpen,
       };
     }
   }

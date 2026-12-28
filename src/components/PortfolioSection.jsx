@@ -3,6 +3,8 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   BarChart3,
+  CalendarClock,
+  CalendarPlus,
   Camera,
   Check,
   Coins,
@@ -36,11 +38,17 @@ import {
   resolveCoinGeckoId,
 } from '../utils/marketData.js';
 import {
+  FIXED_INCOME_TYPES,
   getArgentinaMarketStatus,
+  isAssetQuotedPer100,
   normalizeUsTicker,
   resolveAssetLiveQuote,
   suggestCedearRatio,
 } from '../utils/marketEngine.js';
+import {
+  buildGoogleCalendarUrl,
+  getEventDaysRemaining,
+} from '../utils/calendarBridge.js';
 import {
   createId,
   formatARS,
@@ -51,6 +59,7 @@ import {
   parseLocalISO,
 } from '../utils/storage.js';
 import PortfolioCharts from './PortfolioCharts.jsx';
+import TendersSection from './TendersSection.jsx';
 
 export const ASSET_TYPES = {
   cedear: {
@@ -95,8 +104,8 @@ export const ASSET_TYPES = {
   },
   bonos: {
     id: 'bonos',
-    label: 'Bonos',
-    fullLabel: 'Bonos',
+    label: 'Bono',
+    fullLabel: 'Bono',
     barClass: 'bg-teal-400',
     accentBorderLeft: 'border-l-teal-400',
     dotClass: 'bg-teal-400',
@@ -105,8 +114,8 @@ export const ASSET_TYPES = {
   },
   corporativos: {
     id: 'corporativos',
-    label: 'ONs',
-    fullLabel: 'Corporativos (ONs)',
+    label: 'ON',
+    fullLabel: 'ON (Obligación Negociable)',
     barClass: 'bg-indigo-400',
     accentBorderLeft: 'border-l-indigo-400',
     dotClass: 'bg-indigo-400',
@@ -115,8 +124,8 @@ export const ASSET_TYPES = {
   },
   letras: {
     id: 'letras',
-    label: 'Letras',
-    fullLabel: 'Letras (LECAPs)',
+    label: 'Letra / Lecap',
+    fullLabel: 'Letra / Lecap',
     barClass: 'bg-orange-400',
     accentBorderLeft: 'border-l-orange-400',
     dotClass: 'bg-orange-400',
@@ -231,6 +240,8 @@ export function computeAssetValuation(
 
   const isUnitBased =
     UNIT_BASED_TYPES.has(asset.assetType) && Number(asset.quantity) > 0;
+  const quotedPer100 = isUnitBased && isAssetQuotedPer100(asset);
+  const priceDivisor = quotedPer100 ? 100 : 1;
 
   let currentNative = 0;
   let costNative = 0;
@@ -261,10 +272,12 @@ export function computeAssetValuation(
       effectiveUnitPrice = liveUnitPrice;
     }
 
-    currentNative = qty * effectiveUnitPrice;
+    currentNative = (qty * effectiveUnitPrice) / priceDivisor;
     const avg = Number(asset.avgPrice) || effectiveUnitPrice;
     costNative =
-      Number(asset.initialValue) > 0 ? Number(asset.initialValue) : qty * avg;
+      Number(asset.initialValue) > 0
+        ? Number(asset.initialValue)
+        : (qty * avg) / priceDivisor;
   } else {
     currentNative = Number(asset.amount) || 0;
     costNative =
@@ -323,6 +336,7 @@ export function computeAssetValuation(
   return {
     asset,
     isUnitBased,
+    quotedPer100,
     effectiveUnitPrice,
     liveUnitPrice,
     liveQuote,
@@ -373,6 +387,8 @@ function formatQty(qty) {
 export default function PortfolioSection({
   assets,
   onChangeAssets,
+  tenders = [],
+  onChangeTenders,
   portfolioHistory = [],
   onChangePortfolioHistory,
   usdRate,
@@ -386,7 +402,7 @@ export default function PortfolioSection({
   onRefreshQuotes,
   onOpenFinanceSettings,
 }) {
-  const [viewMode, setViewMode] = useState('watchlist'); // 'watchlist' | 'charts'
+  const [viewMode, setViewMode] = useState('watchlist'); // 'watchlist' | 'tenders' | 'charts'
   const [typeFilter, setTypeFilter] = useState('all');
   const [sortBy, setSortBy] = useState('daily_pct');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -413,6 +429,10 @@ export default function PortfolioSection({
     amount: '',
     tna: '34',
     currency: 'ARS',
+    quotePer100: true,
+    paymentCurrency: 'USD',
+    couponRate: '',
+    nextCouponDate: '',
   });
 
   const marketStatus = useMemo(
@@ -429,6 +449,31 @@ export default function PortfolioSection({
     () => normalizedAssets.some((a) => a.assetType === 'cedear'),
     [normalizedAssets]
   );
+
+  const hasFixedIncome = useMemo(
+    () => normalizedAssets.some((a) => FIXED_INCOME_TYPES.has(a.assetType)),
+    [normalizedAssets]
+  );
+
+  const activeTendersCount = useMemo(
+    () => (tenders || []).filter((t) => t.status !== 'adjudicado').length,
+    [tenders]
+  );
+
+  const upcomingCoupons = useMemo(() => {
+    const todayISO = getTodayISO();
+    return normalizedAssets
+      .filter((a) => FIXED_INCOME_TYPES.has(a.assetType) && a.nextCouponDate)
+      .map((a) => ({
+        asset: a,
+        daysRemaining: getEventDaysRemaining(a.nextCouponDate, todayISO),
+      }))
+      .sort((a, b) =>
+        String(a.asset.nextCouponDate).localeCompare(
+          String(b.asset.nextCouponDate)
+        )
+      );
+  }, [normalizedAssets]);
 
   const summary = useMemo(() => {
     const valuations = normalizedAssets.map((a) =>
@@ -533,6 +578,10 @@ export default function PortfolioSection({
       ticker: nextType === 'cripto' ? 'BTC' : '',
       underlyingTicker: '',
       cedearRatio: '',
+      quotePer100: FIXED_INCOME_TYPES.has(nextType),
+      paymentCurrency: nextType === 'letras' ? 'ARS' : 'USD',
+      couponRate: '',
+      nextCouponDate: '',
     }));
   };
 
@@ -607,6 +656,10 @@ export default function PortfolioSection({
             ? ratioVal
             : suggestCedearRatio(cleanUnderlying) || undefined
           : undefined;
+      const isFixedInc = FIXED_INCOME_TYPES.has(form.assetType);
+      const couponVal = Number.parseFloat(
+        String(form.couponRate).replace(',', '.')
+      );
 
       newAsset = {
         id: createId('asset'),
@@ -623,6 +676,14 @@ export default function PortfolioSection({
           Number.isFinite(cur) && cur > 0
             ? cur
             : liveFallback || (Number.isFinite(avg) ? avg : 0),
+        quotePer100: isFixedInc ? Boolean(form.quotePer100) : undefined,
+        paymentCurrency: isFixedInc ? form.paymentCurrency || 'USD' : undefined,
+        couponRate:
+          isFixedInc && Number.isFinite(couponVal) && couponVal >= 0
+            ? couponVal
+            : undefined,
+        nextCouponDate:
+          isFixedInc && form.nextCouponDate ? form.nextCouponDate : undefined,
         purchaseDate: form.purchaseDate || getTodayISO(),
         dpt: Number.isFinite(dptVal) && dptVal > 0 ? dptVal : undefined,
         currency: form.currency,
@@ -660,6 +721,10 @@ export default function PortfolioSection({
       amount: '',
       tna: '34',
       currency: 'ARS',
+      quotePer100: true,
+      paymentCurrency: 'USD',
+      couponRate: '',
+      nextCouponDate: '',
     });
     setShowAddForm(false);
   };
@@ -688,6 +753,16 @@ export default function PortfolioSection({
       currentPrice: v.isUnitBased
         ? (v.asset.currentPrice ?? v.effectiveUnitPrice ?? '')
         : String(v.currentNative || ''),
+      quotePer100: isAssetQuotedPer100(v.asset),
+      manualPriceOverride: Boolean(v.asset.manualPriceOverride),
+      paymentCurrency:
+        v.asset.paymentCurrency ||
+        (v.asset.assetType === 'letras' ? 'ARS' : 'USD'),
+      couponRate:
+        v.asset.couponRate !== undefined && v.asset.couponRate !== null
+          ? String(v.asset.couponRate)
+          : '',
+      nextCouponDate: v.asset.nextCouponDate || '',
       purchaseDate: v.asset.purchaseDate || getTodayISO(),
       dpt: v.asset.dpt ?? '',
       dailyVariationPct: v.asset.dailyVariationPct ?? '0',
@@ -790,6 +865,10 @@ export default function PortfolioSection({
                   editDraft.underlyingTicker || nextTicker || a.ticker
                 )
               : undefined;
+          const isFixedInc = FIXED_INCOME_TYPES.has(nextType);
+          const couponVal = Number.parseFloat(
+            String(editDraft.couponRate).replace(',', '.')
+          );
           return {
             ...a,
             assetType: nextType,
@@ -814,6 +893,19 @@ export default function PortfolioSection({
               Number.isFinite(cur) && cur >= 0
                 ? cur
                 : Number(a.currentPrice) || v.currentNative,
+            quotePer100: isFixedInc ? Boolean(editDraft.quotePer100) : undefined,
+            manualPriceOverride: Boolean(editDraft.manualPriceOverride),
+            paymentCurrency: isFixedInc
+              ? editDraft.paymentCurrency || 'USD'
+              : undefined,
+            couponRate:
+              isFixedInc && Number.isFinite(couponVal) && couponVal >= 0
+                ? couponVal
+                : undefined,
+            nextCouponDate:
+              isFixedInc && editDraft.nextCouponDate
+                ? editDraft.nextCouponDate
+                : undefined,
             purchaseDate: editDraft.purchaseDate || a.purchaseDate,
             dpt: Number.isFinite(dptVal) && dptVal > 0 ? dptVal : undefined,
             dailyVariationPct: Number.isFinite(dailyVar) ? dailyVar : 0,
@@ -983,6 +1075,25 @@ export default function PortfolioSection({
               {hasCedears && Number(cclRate) > 0 && (
                 <span className="mono-num rounded-full border border-[#1E1E26] bg-[#08080B] px-2 py-0.5 text-[10px] text-zinc-500">
                   CCL {formatARS(cclRate)}
+                </span>
+              )}
+              {hasFixedIncome && (
+                <span
+                  title="Rueda BYMA de Renta Fija vía Data912 (Lun–Vie 11:00–17:00 AR)"
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] ${
+                    marketStatus.bymaOpen
+                      ? 'border-teal-500/25 bg-teal-500/10 text-teal-300'
+                      : 'border-[#1E1E26] bg-[#08080B] text-zinc-500'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      marketStatus.bymaOpen ? 'bg-teal-400' : 'bg-zinc-600'
+                    }`}
+                  />
+                  <span>
+                    {marketStatus.bymaOpen ? 'BYMA 11–17h' : 'BYMA cerrada'}
+                  </span>
                 </span>
               )}
             </div>
@@ -1351,6 +1462,85 @@ export default function PortfolioSection({
                 </div>
               )}
 
+              {FIXED_INCOME_TYPES.has(form.assetType) && (
+                <div className="rounded-xl border border-teal-500/15 bg-teal-500/[0.03] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(form.quotePer100)}
+                        onChange={(e) =>
+                          setForm((p) => ({
+                            ...p,
+                            quotePer100: e.target.checked,
+                          }))
+                        }
+                        className="h-3.5 w-3.5 rounded accent-teal-400 cursor-pointer"
+                      />
+                      <span>Precio cada 100 VN (estándar BYMA)</span>
+                    </label>
+                    <span className="mono-num text-[10px] text-zinc-500">
+                      {form.quotePer100
+                        ? 'Posición = nominales × precio ÷ 100'
+                        : 'Posición = nominales × precio'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-[10px] text-zinc-500 mb-1">
+                        Moneda de pago (opcional)
+                      </label>
+                      <select
+                        value={form.paymentCurrency}
+                        onChange={(e) =>
+                          setForm((p) => ({
+                            ...p,
+                            paymentCurrency: e.target.value,
+                          }))
+                        }
+                        className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-zinc-200 outline-none"
+                      >
+                        <option value="USD">Paga en USD</option>
+                        <option value="ARS">Paga en ARS</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-500 mb-1">
+                        Tasa / Cupón anual % (opc.)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        inputMode="decimal"
+                        placeholder="Ej. 8,5"
+                        value={form.couponRate}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, couponRate: e.target.value }))
+                        }
+                        className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-500 mb-1">
+                        Próx. pago renta / amort.
+                      </label>
+                      <input
+                        type="date"
+                        value={form.nextCouponDate}
+                        onChange={(e) =>
+                          setForm((p) => ({
+                            ...p,
+                            nextCouponDate: e.target.value,
+                          }))
+                        }
+                        className="mono-num w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-zinc-200 outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6">
                 <input
                   type="date"
@@ -1452,7 +1642,7 @@ export default function PortfolioSection({
       {/* 3. BARRA DE VISTA, FILTROS Y ORDEN                               */}
       {/* ================================================================ */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        {/* Segmented View Toggle: Precios y Hoy vs Gráficos */}
+        {/* Segmented View Toggle: Precios y Hoy | Licitaciones | Gráficos */}
         <div className="inline-flex items-center self-start rounded-xl border border-[#1E1E26] bg-[#09090C] p-0.5 text-xs">
           <button
             type="button"
@@ -1465,6 +1655,23 @@ export default function PortfolioSection({
           >
             <Layers className="h-3.5 w-3.5" />
             <span>Precios y hoy</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('tenders')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${
+              viewMode === 'tenders'
+                ? 'bg-[#191922] text-white font-medium'
+                : 'text-zinc-500 hover:text-zinc-300'
+            }`}
+          >
+            <Landmark className="h-3.5 w-3.5" />
+            <span>Licitaciones</span>
+            {activeTendersCount > 0 && (
+              <span className="mono-num rounded-full bg-white/10 px-1.5 py-0.2 text-[10px] text-zinc-200">
+                {activeTendersCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -1503,6 +1710,111 @@ export default function PortfolioSection({
           </div>
         )}
       </div>
+
+      {/* ================================================================ */}
+      {/* MINI RESUMEN DISCRETO: PRÓXIMOS CUPONES (RENTA FIJA)             */}
+      {/* ================================================================ */}
+      {upcomingCoupons.length > 0 && viewMode !== 'charts' && (
+        <section className="surface-card px-4 py-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
+              <CalendarClock className="h-3.5 w-3.5 text-teal-400" />
+              <span>Próximos cupones</span>
+            </div>
+            <span className="mono-num text-[10px] text-zinc-500">
+              {upcomingCoupons.length}{' '}
+              {upcomingCoupons.length === 1 ? 'pago' : 'pagos'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {upcomingCoupons.map(({ asset, daysRemaining }) => {
+              const typeMeta = ASSET_TYPES[asset.assetType] || ASSET_TYPES.bonos;
+              const isToday = daysRemaining === 0;
+              const isPast = daysRemaining !== null && daysRemaining < 0;
+              const countdown =
+                daysRemaining === null
+                  ? ''
+                  : isToday
+                  ? 'Hoy'
+                  : daysRemaining === 1
+                  ? 'Mañana'
+                  : daysRemaining > 1
+                  ? `En ${daysRemaining}d`
+                  : `Hace ${Math.abs(daysRemaining)}d`;
+
+              const couponCalendarUrl = buildGoogleCalendarUrl({
+                id: `coupon_${asset.id}`,
+                title: `Pago Cupón / Renta: ${asset.ticker || asset.name}`,
+                date: asset.nextCouponDate,
+                category: 'otro',
+                notes: [
+                  `${typeMeta.fullLabel}: ${asset.name}`,
+                  asset.paymentCurrency
+                    ? `Moneda de pago: ${asset.paymentCurrency}`
+                    : null,
+                  asset.couponRate ? `Tasa/Cupón anual: ${asset.couponRate}%` : null,
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+              });
+
+              return (
+                <div
+                  key={asset.id}
+                  className={`shrink-0 flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs ${
+                    isToday
+                      ? 'border-teal-500/35 bg-teal-500/10'
+                      : isPast
+                      ? 'border-[#1E1E24] bg-[#08080A] opacity-60'
+                      : 'border-[#1E1E26] bg-[#08080B]'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="mono-num font-semibold text-white">
+                        {asset.ticker || asset.name}
+                      </span>
+                      <span
+                        className={`rounded px-1 py-0.5 text-[9px] leading-none border ${typeMeta.badgeClass}`}
+                      >
+                        {asset.paymentCurrency || 'USD'}
+                      </span>
+                      {Number(asset.couponRate) > 0 && (
+                        <span className="mono-num text-[10px] text-emerald-300">
+                          {asset.couponRate}%
+                        </span>
+                      )}
+                    </div>
+                    <p className="mono-num text-[10px] text-zinc-400 mt-0.5">
+                      {formatDateDMY(asset.nextCouponDate)}
+                      {countdown && (
+                        <span
+                          className={`ml-1.5 ${
+                            isToday ? 'text-teal-300 font-medium' : 'text-zinc-500'
+                          }`}
+                        >
+                          · {countdown}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <a
+                    href={couponCalendarUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-800 hover:text-sky-300"
+                    title="Agendar cobro de cupón en Google Calendar"
+                    aria-label="Agendar cupón"
+                  >
+                    <CalendarPlus className="h-3.5 w-3.5" />
+                  </a>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* ================================================================ */}
       {/* VISTA A: WATCHLIST MINIMALISTA (PRECIO NOMINAL + RENDIMIENTO HOY) */}
@@ -1638,6 +1950,18 @@ export default function PortfolioSection({
                                       )}
                                     </span>
                                   )}
+                                  {FIXED_INCOME_TYPES.has(v.asset.assetType) &&
+                                    (Number(v.asset.couponRate) > 0 ||
+                                      v.asset.paymentCurrency) && (
+                                      <span className="mono-num text-zinc-500">
+                                        {' '}
+                                        ·{' '}
+                                        {Number(v.asset.couponRate) > 0
+                                          ? `${v.asset.couponRate}% `
+                                          : ''}
+                                        {v.asset.paymentCurrency || ''}
+                                      </span>
+                                    )}
                                 </>
                               ) : (
                                 <span>{v.asset.name}</span>
@@ -1673,6 +1997,11 @@ export default function PortfolioSection({
                                     true
                                   )
                                 : formatMoney(v.currentNative, v.asset.currency)}
+                              {v.quotedPer100 && (
+                                <span className="ml-1 text-[10px] font-normal text-zinc-500">
+                                  c/100
+                                </span>
+                              )}
                             </span>
                             <span className="mt-0.5 inline-flex items-center gap-1.5 text-[10px] text-zinc-500">
                               {v.liveQuote ? (
@@ -1689,6 +2018,10 @@ export default function PortfolioSection({
                                       ? `USA ${formatUSD(v.liveQuote.usPrice, {
                                           showDecimals: true,
                                         })}`
+                                      : v.liveQuote.provider === 'data912'
+                                      ? v.liveQuote.source === 'live'
+                                        ? 'BYMA en vivo'
+                                        : 'BYMA cierre'
                                       : v.liveQuote.source === 'live'
                                       ? 'En vivo'
                                       : 'Últ. cierre'}
@@ -1841,6 +2174,11 @@ export default function PortfolioSection({
                                     true
                                   )
                                 : formatMoney(v.currentNative, v.asset.currency)}
+                              {v.quotedPer100 && (
+                                <span className="ml-1 text-[10px] font-normal text-zinc-500">
+                                  c/100
+                                </span>
+                              )}
                             </button>
                             <div className="mt-1 flex items-center justify-end gap-1.5">
                               {v.liveQuote && (
@@ -2144,6 +2482,66 @@ export default function PortfolioSection({
                                       </div>
                                     </>
                                   )}
+
+                                  {FIXED_INCOME_TYPES.has(draftType) && (
+                                    <>
+                                      <div>
+                                        <label className="block text-[10px] text-zinc-500 mb-1">
+                                          Moneda pago
+                                        </label>
+                                        <select
+                                          value={
+                                            editDraft.paymentCurrency || 'USD'
+                                          }
+                                          onChange={(e) =>
+                                            setEditDraft((p) => ({
+                                              ...p,
+                                              paymentCurrency: e.target.value,
+                                            }))
+                                          }
+                                          className="w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2.5 py-2 text-xs text-white outline-none"
+                                        >
+                                          <option value="USD">USD</option>
+                                          <option value="ARS">ARS</option>
+                                        </select>
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] text-zinc-500 mb-1">
+                                          Cupón / Tasa %
+                                        </label>
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          inputMode="decimal"
+                                          placeholder="8,5"
+                                          value={editDraft.couponRate ?? ''}
+                                          onChange={(e) =>
+                                            setEditDraft((p) => ({
+                                              ...p,
+                                              couponRate: e.target.value,
+                                            }))
+                                          }
+                                          className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2.5 py-2 text-base sm:text-xs text-white outline-none"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[10px] text-zinc-500 mb-1">
+                                          Próx. cupón
+                                        </label>
+                                        <input
+                                          type="date"
+                                          value={editDraft.nextCouponDate || ''}
+                                          onChange={(e) =>
+                                            setEditDraft((p) => ({
+                                              ...p,
+                                              nextCouponDate: e.target.value,
+                                            }))
+                                          }
+                                          className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2.5 py-2 text-xs text-white outline-none"
+                                        />
+                                      </div>
+                                    </>
+                                  )}
                                 </>
                               ) : (
                                 <>
@@ -2207,22 +2605,61 @@ export default function PortfolioSection({
                               </div>
                             </div>
 
-                            <div className="flex items-center justify-end gap-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => setEditingId(null)}
-                                className="rounded-lg border border-[#24242C] px-3 py-1.5 text-xs text-zinc-400 hover:text-white cursor-pointer"
-                              >
-                                Cancelar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => saveEdit(v)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-white px-3.5 py-1.5 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                                <span>Guardar</span>
-                              </button>
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <div className="flex flex-wrap items-center gap-3">
+                                {FIXED_INCOME_TYPES.has(draftType) && (
+                                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(editDraft.quotePer100)}
+                                      onChange={(e) =>
+                                        setEditDraft((p) => ({
+                                          ...p,
+                                          quotePer100: e.target.checked,
+                                        }))
+                                      }
+                                      className="h-3.5 w-3.5 rounded accent-teal-400 cursor-pointer"
+                                    />
+                                    <span>Precio cada 100 VN</span>
+                                  </label>
+                                )}
+                                {draftIsUnit && (
+                                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer select-none">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(
+                                        editDraft.manualPriceOverride
+                                      )}
+                                      onChange={(e) =>
+                                        setEditDraft((p) => ({
+                                          ...p,
+                                          manualPriceOverride: e.target.checked,
+                                        }))
+                                      }
+                                      className="h-3.5 w-3.5 rounded accent-sky-400 cursor-pointer"
+                                    />
+                                    <span>Fijar precio manual</span>
+                                  </label>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingId(null)}
+                                  className="rounded-lg border border-[#24242C] px-3 py-1.5 text-xs text-zinc-400 hover:text-white cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => saveEdit(v)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-white px-3.5 py-1.5 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>Guardar</span>
+                                </button>
+                              </div>
                             </div>
                           </div>
                         );
@@ -2233,11 +2670,29 @@ export default function PortfolioSection({
               </div>
             </section>
           )}
+
+          {/* Bloque compacto de Licitaciones siempre a mano debajo del portfolio */}
+          {onChangeTenders && (
+            <TendersSection
+              tenders={tenders}
+              onChangeTenders={onChangeTenders}
+            />
+          )}
         </div>
       )}
 
       {/* ================================================================ */}
-      {/* VISTA B: GRÁFICOS Y EVOLUCIÓN HISTÓRICA                          */}
+      {/* VISTA B: AGENDA DE LICITACIONES (vista enfocada)                 */}
+      {/* ================================================================ */}
+      {viewMode === 'tenders' && onChangeTenders && (
+        <TendersSection
+          tenders={tenders}
+          onChangeTenders={onChangeTenders}
+        />
+      )}
+
+      {/* ================================================================ */}
+      {/* VISTA C: GRÁFICOS Y EVOLUCIÓN HISTÓRICA                          */}
       {/* ================================================================ */}
       {viewMode === 'charts' && (
         <div className="space-y-4">

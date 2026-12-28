@@ -356,7 +356,7 @@ export default function FinanceModule({
       setMarketStatus(status);
       runSmartQuotesRefresh({
         force: false,
-        includeDolar: status.isOpen,
+        includeDolar: status.isOpen || status.bymaOpen,
       });
     }, SMART_POLL_INTERVAL_MS);
     return () => window.clearInterval(id);
@@ -2087,6 +2087,16 @@ export default function FinanceModule({
               ...prev,
               assets:
                 typeof updater === 'function' ? updater(prev.assets) : updater,
+            }))
+          }
+          tenders={finance.tenders || []}
+          onChangeTenders={(updater) =>
+            setFinance((prev) => ({
+              ...prev,
+              tenders:
+                typeof updater === 'function'
+                  ? updater(prev.tenders || [])
+                  : updater,
             }))
           }
           portfolioHistory={finance.portfolioHistory || []}
