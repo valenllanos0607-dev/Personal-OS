@@ -41,6 +41,7 @@ import {
   formatEventCountdown,
   getSortedUpcomingEvents,
 } from '../utils/calendarBridge.js';
+import { getHabitIconMeta, getPendingStreakBreak } from '../utils/habitIcons.js';
 import {
   createId,
   formatARS,
@@ -670,18 +671,43 @@ export default function HomeModule({
               <div className="flex flex-wrap gap-1.5">
                 {habits.map((h) => {
                   const done = h.completedDates.includes(todayISO);
+                  const iconMeta = getHabitIconMeta(h);
+                  const HabitIcon = iconMeta.icon;
+                  const needsJustification = Boolean(
+                    !done && getPendingStreakBreak(h, todayISO)
+                  );
                   return (
                     <button
                       key={h.id}
                       type="button"
-                      onClick={() => onToggleHabitToday(h.id)}
+                      onClick={() =>
+                        needsJustification
+                          ? onNavigate('foco', 'habitos')
+                          : onToggleHabitToday(h.id)
+                      }
+                      title={
+                        needsJustification
+                          ? 'Tenés una racha perdida pendiente de justificación · tocá para justificar en Hábitos'
+                          : undefined
+                      }
                       className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
                         done
                           ? 'border-white/30 bg-white text-black font-medium'
+                          : needsJustification
+                          ? 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/15'
                           : 'border-[#24242A] bg-[#0C0C0E] text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
-                      {done && <Check className="h-3 w-3" strokeWidth={2.6} />}
+                      {done ? (
+                        <Check className="h-3 w-3" strokeWidth={2.6} />
+                      ) : (
+                        <HabitIcon
+                          className={`h-3 w-3 ${
+                            needsJustification ? 'text-amber-400' : iconMeta.accent
+                          }`}
+                          strokeWidth={2}
+                        />
+                      )}
                       <span>{h.name}</span>
                     </button>
                   );
