@@ -170,7 +170,9 @@ export default function TrainingModule({
   const [isDragging, setIsDragging] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [syncResult, setSyncResult] = useState(null);
+  const [highlightLogger, setHighlightLogger] = useState(false);
   const fileInputRef = useRef(null);
+  const sessionLoggerRef = useRef(null);
 
   const activeCategory = findTaxonomyCategory(
     trainingTaxonomy,
@@ -209,6 +211,35 @@ export default function TrainingModule({
     setWeightInput(
       existing && typeof existing.weight === 'number' ? String(existing.weight) : ''
     );
+  };
+
+  const handleJumpToEditDay = (dayLog, sessionToEdit = null) => {
+    if (!dayLog?.date) return;
+    setSelectedDate(dayLog.date);
+    setWeightInput(
+      typeof dayLog.weight === 'number' ? String(dayLog.weight) : ''
+    );
+
+    const daySessions = getDaySessions(dayLog);
+    const targetSession =
+      sessionToEdit || (daySessions.length === 1 ? daySessions[0] : null);
+
+    if (targetSession) {
+      handleEditSession(targetSession);
+    } else {
+      setEditingSessionId(null);
+      setDraft(createEmptyDraft(trainingTaxonomy));
+    }
+
+    setHighlightLogger(true);
+    window.setTimeout(() => setHighlightLogger(false), 1800);
+
+    window.requestAnimationFrame(() => {
+      sessionLoggerRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    });
   };
 
   const updateLogForDate = (dateISO, updater) => {
@@ -861,7 +892,14 @@ export default function TrainingModule({
         </div>
 
         {/* Right column: 2-Level Hierarchical Session Logger + Multiple Sessions List */}
-        <div className="surface-card p-5 lg:col-span-8 space-y-4">
+        <div
+          ref={sessionLoggerRef}
+          className={`surface-card scroll-mt-6 p-5 lg:col-span-8 space-y-4 transition-all ${
+            highlightLogger
+              ? 'border-white/50 ring-1 ring-white/25'
+              : ''
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-medium text-zinc-100">
@@ -2002,6 +2040,17 @@ export default function TrainingModule({
                                         RPE {s.rpe}/10
                                       </span>
                                     )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleJumpToEditDay(dayLog, s)
+                                      }
+                                      className="rounded-md p-1 text-zinc-500 hover:bg-zinc-800 hover:text-white cursor-pointer"
+                                      title="Editar esta sesión"
+                                      aria-label="Editar esta sesión"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
                                   </div>
                                 </div>
                                 <p className="text-xs text-zinc-400 leading-relaxed whitespace-pre-wrap">
@@ -2031,10 +2080,11 @@ export default function TrainingModule({
                           </div>
                           <button
                             type="button"
-                            onClick={() => handleDateChange(dayLog.date)}
-                            className="text-zinc-300 hover:text-white underline underline-offset-2 cursor-pointer"
+                            onClick={() => handleJumpToEditDay(dayLog)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#262630] bg-[#121218] px-2.5 py-1 text-xs text-zinc-200 hover:border-zinc-500 hover:text-white cursor-pointer"
                           >
-                            Editar este día
+                            <Pencil className="h-3 w-3" />
+                            <span>Editar este día</span>
                           </button>
                         </div>
                       </div>
