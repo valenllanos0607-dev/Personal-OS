@@ -38,12 +38,15 @@ import {
   resolveCoinGeckoId,
 } from '../utils/marketData.js';
 import {
+  FCI_CAFCI_CATEGORIES,
   FIXED_INCOME_TYPES,
   getArgentinaMarketStatus,
   isAssetQuotedPer100,
   normalizeUsTicker,
   resolveAssetLiveQuote,
+  searchCafciFunds,
   suggestCedearRatio,
+  suggestFciPreset,
 } from '../utils/marketEngine.js';
 import {
   buildGoogleCalendarUrl,
@@ -239,7 +242,8 @@ export function computeAssetValuation(
   const toARS = (val, curr) => (curr === 'USD' ? val * rate : val);
 
   const isUnitBased =
-    UNIT_BASED_TYPES.has(asset.assetType) && Number(asset.quantity) > 0;
+    (UNIT_BASED_TYPES.has(asset.assetType) || asset.assetType === 'fci') &&
+    Number(asset.quantity) > 0;
   const quotedPer100 = isUnitBased && isAssetQuotedPer100(asset);
   const priceDivisor = quotedPer100 ? 100 : 1;
 
@@ -417,6 +421,9 @@ export default function PortfolioSection({
 
   const [form, setForm] = useState({
     assetType: 'cedear',
+    fciMode: 'cuotapartes', // 'cuotapartes' | 'remunerada'
+    fciPanel: 'rentaFija',
+    fciFundName: '',
     ticker: '',
     underlyingTicker: '',
     cedearRatio: '',
@@ -434,6 +441,9 @@ export default function PortfolioSection({
     couponRate: '',
     nextCouponDate: '',
   });
+  const [fciSearchResults, setFciSearchResults] = useState([]);
+  const [fciSearching, setFciSearching] = useState(false);
+  const [fciSearchError, setFciSearchError] = useState('');
 
   const marketStatus = useMemo(
     () => marketStatusProp || getArgentinaMarketStatus(),
@@ -566,9 +576,14 @@ export default function PortfolioSection({
   );
 
   const handleTypeSelect = (nextType) => {
+    setFciSearchResults([]);
+    setFciSearchError('');
     setForm((p) => ({
       ...p,
       assetType: nextType,
+      fciMode: 'cuotapartes',
+      fciPanel: 'rentaFija',
+      fciFundName: '',
       currency:
         nextType === 'cripto' ||
         nextType === 'accion_usa' ||
@@ -588,6 +603,20 @@ export default function PortfolioSection({
   const handleFormTickerChange = (rawVal) => {
     const upper = rawVal.toUpperCase();
     setForm((p) => {
+      if (p.assetType === 'fci' && p.fciMode === 'cuotapartes') {
+        const preset = suggestFciPreset(upper);
+        if (preset) {
+          return {
+            ...p,
+            ticker: upper,
+            fciPanel: preset.panel,
+            fciFundName: preset.fundName,
+            name: p.name || preset.fundName,
+            currency: preset.currency || p.currency,
+          };
+        }
+        return { ...p, ticker: upper };
+      }
       if (p.assetType !== 'cedear') {
         return { ...p, ticker: upper };
       }
@@ -605,12 +634,41 @@ export default function PortfolioSection({
     });
   };
 
+  const handleSearchCafci = async () => {
+    const q = (form.fciFundName || form.name || form.ticker || '').trim();
+    if (q.length < 2) {
+      setFciSearchError('Escribí al menos 2 letras del fondo (ej. Balanz, Fima, Galileo).');
+      return;
+    }
+    setFciSearching(true);
+    setFciSearchError('');
+    try {
+      const results = await searchCafciFunds(q, form.fciPanel || 'rentaFija');
+      setFciSearchResults(results);
+      if (results.length === 0) {
+        setFciSearchError('No se encontraron fondos en esa categoría. Probá otra categoría CAFCI.');
+      }
+    } catch {
+      setFciSearchError('No se pudo consultar ArgentinaDatos ahora.');
+    } finally {
+      setFciSearching(false);
+    }
+  };
+
   const handleAddAsset = (e) => {
     e.preventDefault();
-    const isUnit = UNIT_BASED_TYPES.has(form.assetType);
-    const isYield = form.assetType === 'fci' || form.assetType === 'plazo_fijo';
+    const isFciCuotapartes =
+      form.assetType === 'fci' && form.fciMode === 'cuotapartes';
+    const isUnit = UNIT_BASED_TYPES.has(form.assetType) || isFciCuotapartes;
+    const isYield =
+      (form.assetType === 'fci' && !isFciCuotapartes) ||
+      form.assetType === 'plazo_fijo';
 
     const ticker = form.ticker.toUpperCase().trim();
+    const fciPreset = isFciCuotapartes ? suggestFciPreset(ticker) : null;
+    const resolvedFciFundName = isFciCuotapartes
+      ? (form.fciFundName || fciPreset?.fundName || form.name || '').trim()
+      : '';
     const defaultPrefix =
       form.assetType === 'cedear'
         ? `CEDEAR ${ticker}`
@@ -624,6 +682,8 @@ export default function PortfolioSection({
         ? `ON ${ticker}`
         : form.assetType === 'letras'
         ? `LETRA ${ticker}`
+        : isFciCuotapartes
+        ? resolvedFciFundName || `FCI ${ticker}`
         : ticker;
     const name =
       form.name.trim() ||
@@ -668,6 +728,12 @@ export default function PortfolioSection({
         ticker: ticker || name.slice(0, 5).toUpperCase(),
         underlyingTicker: cleanUnderlying || undefined,
         cedearRatio: finalRatio,
+        fciPanel: isFciCuotapartes
+          ? form.fciPanel || fciPreset?.panel || 'rentaFija'
+          : undefined,
+        fciFundName: isFciCuotapartes
+          ? resolvedFciFundName || undefined
+          : undefined,
         coinGeckoId: cgId || undefined,
         quantity: qty,
         avgPrice:
@@ -707,8 +773,13 @@ export default function PortfolioSection({
     }
 
     onChangeAssets((prev) => [...prev, newAsset]);
+    setFciSearchResults([]);
+    setFciSearchError('');
     setForm({
       assetType: 'cedear',
+      fciMode: 'cuotapartes',
+      fciPanel: 'rentaFija',
+      fciFundName: '',
       ticker: '',
       underlyingTicker: '',
       cedearRatio: '',
@@ -739,8 +810,13 @@ export default function PortfolioSection({
       (v.asset.assetType === 'cedear'
         ? suggestCedearRatio(inferredUnderlying) || ''
         : '');
+    const fciPreset =
+      v.asset.assetType === 'fci' ? suggestFciPreset(v.asset.ticker) : null;
     setEditDraft({
       assetType: v.asset.assetType,
+      fciMode: v.isUnitBased ? 'cuotapartes' : 'remunerada',
+      fciPanel: v.asset.fciPanel || fciPreset?.panel || 'rentaFija',
+      fciFundName: v.asset.fciFundName || fciPreset?.fundName || '',
       ticker: v.asset.ticker ?? '',
       underlyingTicker: inferredUnderlying,
       cedearRatio: inferredRatio ? String(inferredRatio) : '',
@@ -827,7 +903,10 @@ export default function PortfolioSection({
     const nextType = ASSET_TYPES[editDraft.assetType]
       ? editDraft.assetType
       : v.asset.assetType;
-    const nextIsUnit = UNIT_BASED_TYPES.has(nextType);
+    const nextIsFciCuotapartes =
+      nextType === 'fci' && editDraft.fciMode === 'cuotapartes';
+    const nextIsUnit =
+      UNIT_BASED_TYPES.has(nextType) || nextIsFciCuotapartes;
     const nextTicker = String(editDraft.ticker ?? v.asset.ticker ?? '')
       .toUpperCase()
       .trim();
@@ -869,6 +948,9 @@ export default function PortfolioSection({
           const couponVal = Number.parseFloat(
             String(editDraft.couponRate).replace(',', '.')
           );
+          const fciPreset = nextIsFciCuotapartes
+            ? suggestFciPreset(nextTicker || a.ticker)
+            : null;
           return {
             ...a,
             assetType: nextType,
@@ -880,6 +962,13 @@ export default function PortfolioSection({
                 : nextType === 'cedear'
                 ? suggestCedearRatio(cleanUnderlying) || undefined
                 : undefined,
+            fciPanel: nextIsFciCuotapartes
+              ? editDraft.fciPanel || fciPreset?.panel || 'rentaFija'
+              : undefined,
+            fciFundName: nextIsFciCuotapartes
+              ? (editDraft.fciFundName || fciPreset?.fundName || '').trim() ||
+                undefined
+              : undefined,
             name: nextName || a.name,
             currency: nextCurrency,
             coinGeckoId: cgId || undefined,
@@ -1329,7 +1418,39 @@ export default function PortfolioSection({
             ))}
           </div>
 
-          {UNIT_BASED_TYPES.has(form.assetType) ? (
+          {form.assetType === 'fci' && (
+            <div className="inline-flex items-center rounded-xl border border-[#22222A] bg-[#08080A] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() =>
+                  setForm((p) => ({ ...p, fciMode: 'cuotapartes' }))
+                }
+                className={`rounded-lg px-3 py-1 transition-colors cursor-pointer ${
+                  form.fciMode === 'cuotapartes'
+                    ? 'bg-violet-500/20 text-violet-200 font-medium'
+                    : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                FCI por cuotapartes (CAFCI · ej. BCAHA)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setForm((p) => ({ ...p, fciMode: 'remunerada' }))
+                }
+                className={`rounded-lg px-3 py-1 transition-colors cursor-pointer ${
+                  form.fciMode === 'remunerada'
+                    ? 'bg-violet-500/20 text-violet-200 font-medium'
+                    : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                Cuenta remunerada (MP / NX)
+              </button>
+            </div>
+          )}
+
+          {UNIT_BASED_TYPES.has(form.assetType) ||
+          (form.assetType === 'fci' && form.fciMode === 'cuotapartes') ? (
             <div className="space-y-2.5">
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6">
                 <input
@@ -1347,6 +1468,8 @@ export default function PortfolioSection({
                       ? 'Ticker (YMCQO, MRCAO)'
                       : form.assetType === 'letras'
                       ? 'Ticker (S31E6, S28F6)'
+                      : form.assetType === 'fci'
+                      ? 'Ticker FCI (BCAHA, BCMMA)'
                       : 'Ticker CEDEAR (AAPL, AMZN)'
                   }
                   value={form.ticker}
@@ -1356,7 +1479,11 @@ export default function PortfolioSection({
                 />
                 <input
                   type="text"
-                  placeholder="Nombre (opcional)"
+                  placeholder={
+                    form.assetType === 'fci'
+                      ? 'Nombre (ej. Balanz Capital Ahorro)'
+                      : 'Nombre (opcional)'
+                  }
                   value={form.name}
                   onChange={(e) =>
                     setForm((p) => ({ ...p, name: e.target.value }))
@@ -1367,7 +1494,9 @@ export default function PortfolioSection({
                   type="number"
                   step="any"
                   inputMode="decimal"
-                  placeholder="Nominales"
+                  placeholder={
+                    form.assetType === 'fci' ? 'Cuotapartes' : 'Nominales'
+                  }
                   value={form.quantity}
                   onChange={(e) =>
                     setForm((p) => ({ ...p, quantity: e.target.value }))
@@ -1379,7 +1508,11 @@ export default function PortfolioSection({
                   type="number"
                   step="any"
                   inputMode="decimal"
-                  placeholder="Precio compra"
+                  placeholder={
+                    form.assetType === 'fci'
+                      ? 'Precio compra (1 cp.)'
+                      : 'Precio compra'
+                  }
                   value={form.avgPrice}
                   onChange={(e) =>
                     setForm((p) => ({ ...p, avgPrice: e.target.value }))
@@ -1395,7 +1528,9 @@ export default function PortfolioSection({
                       (form.assetType === 'cripto' &&
                         CRYPTO_SYMBOL_TO_COINGECKO[form.ticker]) ||
                       form.assetType === 'accion_usa' ||
-                      form.assetType === 'cedear'
+                      form.assetType === 'cedear' ||
+                      form.assetType === 'fci' ||
+                      FIXED_INCOME_TYPES.has(form.assetType)
                         ? 'Auto en vivo'
                         : 'Precio hoy'
                     }
@@ -1417,6 +1552,87 @@ export default function PortfolioSection({
                   </select>
                 </div>
               </div>
+
+              {form.assetType === 'fci' && form.fciMode === 'cuotapartes' && (
+                <div className="rounded-xl border border-violet-500/20 bg-violet-500/[0.04] p-3 space-y-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-6 items-end">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] text-zinc-500 mb-1">
+                        Categoría CAFCI
+                      </label>
+                      <select
+                        value={form.fciPanel}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, fciPanel: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-zinc-200 outline-none"
+                      >
+                        {FCI_CAFCI_CATEGORIES.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-[10px] text-zinc-500 mb-1">
+                        Nombre oficial CAFCI (auto en BCAHA, BCMMA, etc.)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ej. Balanz Capital Ahorro - Clase A"
+                        value={form.fciFundName}
+                        onChange={(e) =>
+                          setForm((p) => ({ ...p, fciFundName: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSearchCafci}
+                      disabled={fciSearching}
+                      className="rounded-xl border border-violet-500/30 bg-violet-500/15 px-3 py-2 text-xs font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50 cursor-pointer"
+                    >
+                      {fciSearching ? 'Buscando...' : 'Buscar CAFCI'}
+                    </button>
+                  </div>
+
+                  {fciSearchError && (
+                    <p className="text-[11px] text-amber-300">{fciSearchError}</p>
+                  )}
+
+                  {fciSearchResults.length > 0 && (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-[#1E1E28] rounded-xl border border-[#22222C] bg-[#060608]">
+                      {fciSearchResults.map((item) => (
+                        <button
+                          key={item.normKey}
+                          type="button"
+                          onClick={() => {
+                            setForm((p) => ({
+                              ...p,
+                              fciFundName: item.fundName,
+                              name: p.name || item.fundName,
+                              currentPrice: String(
+                                Number(item.price.toFixed(4))
+                              ),
+                            }));
+                            setFciSearchResults([]);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-[#12121A] cursor-pointer"
+                        >
+                          <span className="text-zinc-200 truncate">
+                            {item.fundName}
+                          </span>
+                          <span className="mono-num shrink-0 text-[11px] text-violet-300">
+                            ${item.price.toFixed(2)} ({formatSignedPct(item.changePct)})
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {form.assetType === 'cedear' && (
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-6 items-center rounded-xl border border-lime-500/15 bg-lime-500/[0.03] p-2.5">
@@ -1937,7 +2153,10 @@ export default function PortfolioSection({
                               {v.isUnitBased ? (
                                 <>
                                   <span className="mono-num text-zinc-300">
-                                    {formatQty(v.asset.quantity)} nom.
+                                    {formatQty(v.asset.quantity)}{' '}
+                                    {v.asset.assetType === 'fci'
+                                      ? 'cp.'
+                                      : 'nom.'}
                                   </span>
                                   {Number(v.asset.avgPrice) > 0 && (
                                     <span className="mono-num text-zinc-500">
@@ -2022,6 +2241,14 @@ export default function PortfolioSection({
                                       ? v.liveQuote.source === 'live'
                                         ? 'BYMA en vivo'
                                         : 'BYMA cierre'
+                                      : v.liveQuote.provider === 'cafci'
+                                      ? `CAFCI${
+                                          v.liveQuote.quoteDate
+                                            ? ` · ${formatDateDMY(
+                                                v.liveQuote.quoteDate
+                                              ).slice(0, 5)}`
+                                            : ''
+                                        }`
                                       : v.liveQuote.source === 'live'
                                       ? 'En vivo'
                                       : 'Últ. cierre'}
@@ -2283,7 +2510,12 @@ export default function PortfolioSection({
                       {isEditing && (() => {
                         const draftType =
                           editDraft.assetType || v.asset.assetType;
-                        const draftIsUnit = UNIT_BASED_TYPES.has(draftType);
+                        const draftIsFciCuotapartes =
+                          draftType === 'fci' &&
+                          editDraft.fciMode === 'cuotapartes';
+                        const draftIsUnit =
+                          UNIT_BASED_TYPES.has(draftType) ||
+                          draftIsFciCuotapartes;
                         return (
                           <div className="border-t border-[#22222C] bg-[#07070A] px-4 py-3.5 space-y-3">
                             <div className="flex items-center justify-between">
@@ -2478,6 +2710,51 @@ export default function PortfolioSection({
                                             }))
                                           }
                                           className="mono-num w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2.5 py-2 text-base sm:text-xs text-white outline-none"
+                                        />
+                                      </div>
+                                    </>
+                                  )}
+
+                                  {draftIsFciCuotapartes && (
+                                    <>
+                                      <div>
+                                        <label className="block text-[10px] text-zinc-500 mb-1">
+                                          Panel CAFCI
+                                        </label>
+                                        <select
+                                          value={
+                                            editDraft.fciPanel || 'rentaFija'
+                                          }
+                                          onChange={(e) =>
+                                            setEditDraft((p) => ({
+                                              ...p,
+                                              fciPanel: e.target.value,
+                                            }))
+                                          }
+                                          className="w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2.5 py-2 text-xs text-white outline-none"
+                                        >
+                                          {FCI_CAFCI_CATEGORIES.map((c) => (
+                                            <option key={c.id} value={c.id}>
+                                              {c.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div className="col-span-2">
+                                        <label className="block text-[10px] text-zinc-500 mb-1">
+                                          Nombre oficial CAFCI
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={editDraft.fciFundName || ''}
+                                          placeholder="Balanz Capital Ahorro - Clase A"
+                                          onChange={(e) =>
+                                            setEditDraft((p) => ({
+                                              ...p,
+                                              fciFundName: e.target.value,
+                                            }))
+                                          }
+                                          className="w-full rounded-lg border border-[#22222A] bg-[#0E0E12] px-2.5 py-2 text-base sm:text-xs text-white outline-none"
                                         />
                                       </div>
                                     </>

@@ -10,6 +10,93 @@ export const SMART_POLL_INTERVAL_MS = 2 * 60 * 1000; // 2 min polling while mark
 
 export const FIXED_INCOME_TYPES = new Set(['bonos', 'corporativos', 'letras']);
 
+export const FCI_CAFCI_CATEGORIES = [
+  { id: 'rentaFija', label: 'Renta Fija' },
+  { id: 'mercadoDinero', label: 'Money Market' },
+  { id: 'rentaMixta', label: 'Renta Mixta' },
+  { id: 'rentaVariable', label: 'Renta Variable' },
+  { id: 'otros', label: 'Otros' },
+];
+
+/**
+ * Common broker short tickers mapped to official CAFCI fund names in ArgentinaDatos.
+ */
+export const COMMON_FCI_TICKERS = {
+  BCAHA: {
+    panel: 'rentaFija',
+    fundName: 'Balanz Capital Ahorro - Clase A',
+    currency: 'ARS',
+  },
+  BCAHB: {
+    panel: 'rentaFija',
+    fundName: 'Balanz Capital Ahorro - Clase B',
+    currency: 'ARS',
+  },
+  BCMMA: {
+    panel: 'mercadoDinero',
+    fundName: 'Balanz Capital Money Market - Clase A',
+    currency: 'ARS',
+  },
+  BCMMB: {
+    panel: 'mercadoDinero',
+    fundName: 'Balanz Capital Money Market - Clase B',
+    currency: 'ARS',
+  },
+  BCADA: {
+    panel: 'rentaFija',
+    fundName: 'Balanz Ahorro en Dólares - Clase A',
+    currency: 'USD',
+  },
+  BCRFA: {
+    panel: 'rentaFija',
+    fundName: 'Balanz Capital Renta Fija - Clase A',
+    currency: 'ARS',
+  },
+  BCINA: {
+    panel: 'rentaFija',
+    fundName: 'Balanz Institucional - Clase A',
+    currency: 'ARS',
+  },
+  BCAA: {
+    panel: 'rentaVariable',
+    fundName: 'Balanz Acciones - Clase A',
+    currency: 'ARS',
+  },
+  BCRMA: {
+    panel: 'rentaMixta',
+    fundName: 'Balanz Performance III - Clase A',
+    currency: 'ARS',
+  },
+  FIMAA: {
+    panel: 'mercadoDinero',
+    fundName: 'Fima Premium - Clase A',
+    currency: 'ARS',
+  },
+  COCOSA: {
+    panel: 'mercadoDinero',
+    fundName: 'Cocos Ahorro - Clase A',
+    currency: 'ARS',
+  },
+};
+
+export function normalizeFundName(str = '') {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function suggestFciPreset(ticker = '') {
+  const sym = normalizeBymaTicker(ticker);
+  if (!sym) return null;
+  return COMMON_FCI_TICKERS[sym] || null;
+}
+
+const fciPanelMemoryCache = new Map(); // panelId -> { fetchedAtMs, list, byNormName }
+const FCI_PANEL_MEM_TTL_MS = 5 * 60 * 1000;
+
 export const DATA912_ENDPOINTS = {
   arg_bonds: 'https://data912.com/live/arg_bonds',
   arg_corp: 'https://data912.com/live/arg_corp',
@@ -409,6 +496,27 @@ export function resolveAssetRoute(asset) {
     return { route: 'manual' };
   }
 
+  // Argentine FCI (CAFCI via ArgentinaDatos) when tracked by cuotapartes or linked to a CAFCI fund
+  if (asset.assetType === 'fci') {
+    const preset = suggestFciPreset(asset.ticker);
+    const hasCuotapartes = Number(asset.quantity) > 0;
+    const fundName = String(
+      asset.fciFundName || preset?.fundName || ''
+    ).trim();
+    if (fundName && (hasCuotapartes || asset.fciFundName || preset)) {
+      const panel = asset.fciPanel || preset?.panel || 'rentaFija';
+      const normKey = normalizeFundName(fundName);
+      return {
+        route: 'argentinadatos_fci',
+        panel,
+        fundName,
+        normKey,
+        cacheKey: quoteCacheKey('fci', normKey),
+      };
+    }
+    return { route: 'manual' };
+  }
+
   // Local stocks (.BA) -> ready for future Yahoo Finance Edge Function proxy
   if (asset.assetType === 'accion_ar') {
     const localTicker = normalizeBymaTicker(asset.ticker);
@@ -536,6 +644,113 @@ export async function fetchData912Panel(panelId) {
 }
 
 /**
+ * Fetches an Argentine FCI CAFCI category from ArgentinaDatos (`ultimo` + `penultimo`)
+ * to obtain exact VCP per 1 cuotaparte (`vcp / 1000`) and real daily % variation.
+ */
+export async function fetchFciPanel(panelId = 'rentaFija', { force = false } = {}) {
+  const validPanel = FCI_CAFCI_CATEGORIES.some((c) => c.id === panelId)
+    ? panelId
+    : 'rentaFija';
+
+  const mem = fciPanelMemoryCache.get(validPanel);
+  if (!force && mem && Date.now() - mem.fetchedAtMs < FCI_PANEL_MEM_TTL_MS) {
+    return mem;
+  }
+
+  const base = `https://api.argentinadatos.com/v1/finanzas/fci/${validPanel}`;
+  const [ultRes, penRes] = await Promise.allSettled([
+    fetch(`${base}/ultimo`, { cache: 'no-store' }),
+    fetch(`${base}/penultimo`, { cache: 'no-store' }),
+  ]);
+
+  if (ultRes.status !== 'fulfilled' || !ultRes.value.ok) {
+    throw new Error(`ArgentinaDatos FCI (${validPanel}) no disponible.`);
+  }
+
+  const ultList = await ultRes.value.json();
+  if (!Array.isArray(ultList)) {
+    throw new Error(`ArgentinaDatos FCI (${validPanel}) formato inesperado.`);
+  }
+
+  const penByNorm = new Map();
+  if (penRes.status === 'fulfilled' && penRes.value.ok) {
+    try {
+      const penList = await penRes.value.json();
+      if (Array.isArray(penList)) {
+        for (const row of penList) {
+          const norm = normalizeFundName(row?.fondo);
+          const vcp = Number(row?.vcp);
+          if (norm && Number.isFinite(vcp) && vcp > 0) {
+            penByNorm.set(norm, vcp);
+          }
+        }
+      }
+    } catch {
+      // penultimo is optional; continue with ultimo only
+    }
+  }
+
+  const fetchedAt = new Date().toISOString();
+  const byNormName = new Map();
+  const list = [];
+
+  for (const row of ultList) {
+    const fundName = String(row?.fondo || '').trim();
+    const vcp = Number(row?.vcp);
+    if (!fundName || !Number.isFinite(vcp) || vcp <= 0) continue;
+
+    const norm = normalizeFundName(fundName);
+    const prevVcp = penByNorm.get(norm) || 0;
+    const changePct =
+      prevVcp > 0 ? ((vcp - prevVcp) / prevVcp) * 100 : 0;
+
+    // CAFCI publishes VCP per 1,000 cuotapartes -> divide by 1,000 for 1 cuotaparte price
+    const entry = {
+      fundName,
+      normKey: norm,
+      panel: validPanel,
+      provider: 'cafci',
+      price: vcp / 1000,
+      vcpPer1000: vcp,
+      prevClose: prevVcp > 0 ? prevVcp / 1000 : null,
+      changeAbs: prevVcp > 0 ? (vcp - prevVcp) / 1000 : null,
+      changePct: Number.isFinite(changePct) ? changePct : 0,
+      quoteDate: row?.fecha || '',
+      fetchedAt,
+    };
+
+    byNormName.set(norm, entry);
+    list.push(entry);
+  }
+
+  const result = {
+    fetchedAtMs: Date.now(),
+    list,
+    byNormName,
+  };
+  fciPanelMemoryCache.set(validPanel, result);
+  return result;
+}
+
+/**
+ * Live search helper for the FCI picker in PortfolioSection.
+ */
+export async function searchCafciFunds(query = '', panelId = 'rentaFija') {
+  const q = normalizeFundName(query);
+  if (!q || q.length < 2) return [];
+  const panel = await fetchFciPanel(panelId, { force: false });
+  const tokens = q.split(' ').filter(Boolean);
+  const matches = [];
+  for (const item of panel.list) {
+    if (tokens.every((tok) => item.normKey.includes(tok))) {
+      matches.push(item);
+      if (matches.length >= 12) break;
+    }
+  }
+  return matches;
+}
+
+/**
  * Optional future adapter for Argentine local equities (.BA) via a
  * Supabase Edge Function proxying Yahoo Finance.
  */
@@ -592,6 +807,7 @@ export async function refreshPortfolioQuotes({
   const cryptoIdsToFetch = new Set();
   const finnhubSymbolsToFetch = new Set();
   const data912PanelsToFetch = new Map(); // panelId -> Set<symbol>
+  const fciPanelsToFetch = new Map(); // panelId -> Array<{ normKey, fundName, cacheKey }>
   const yahooLocalToFetch = new Set();
 
   let hasFinnhubAssets = false;
@@ -653,6 +869,23 @@ export async function refreshPortfolioQuotes({
         data912PanelsToFetch.set(routed.panel, new Set());
       }
       data912PanelsToFetch.get(routed.panel).add(routed.symbol);
+      continue;
+    }
+
+    if (routed.route === 'argentinadatos_fci' && routed.normKey) {
+      const existing = nextQuotes[routed.cacheKey];
+      if (!force && isQuoteFresh(existing, 5 * 60 * 1000)) {
+        cachedCount += 1;
+        continue;
+      }
+      if (!fciPanelsToFetch.has(routed.panel)) {
+        fciPanelsToFetch.set(routed.panel, []);
+      }
+      fciPanelsToFetch.get(routed.panel).push({
+        normKey: routed.normKey,
+        fundName: routed.fundName,
+        cacheKey: routed.cacheKey,
+      });
       continue;
     }
 
@@ -735,7 +968,44 @@ export async function refreshPortfolioQuotes({
     }
   }
 
-  // 3. Finnhub US equities / ETFs / CEDEAR underlying batch (concurrency = 3)
+  // 3. ArgentinaDatos CAFCI FCI panels (ultimo + penultimo for real daily % variation)
+  if (fciPanelsToFetch.size > 0) {
+    const entries = Array.from(fciPanelsToFetch.entries());
+    const settled = await Promise.allSettled(
+      entries.map(([panelId]) => fetchFciPanel(panelId, { force }))
+    );
+    let fciFailed = false;
+
+    settled.forEach((result, idx) => {
+      const [, targets] = entries[idx];
+      if (result.status === 'fulfilled' && result.value) {
+        const { byNormName, list } = result.value;
+        for (const t of targets) {
+          let match = byNormName.get(t.normKey);
+          if (!match) {
+            const tokens = t.normKey.split(' ').filter(Boolean);
+            match = list.find((item) =>
+              tokens.every((tok) => item.normKey.includes(tok))
+            );
+          }
+          if (match && Number(match.price) > 0) {
+            nextQuotes[t.cacheKey] = match;
+            fetchedCount += 1;
+          }
+        }
+      } else {
+        fciFailed = true;
+      }
+    });
+
+    if (fciFailed) {
+      errors.push(
+        'ArgentinaDatos FCI no respondió · usando último valor de cuotaparte guardado.'
+      );
+    }
+  }
+
+  // 4. Finnhub US equities / ETFs / CEDEAR underlying batch (concurrency = 3)
   const finnhubList = Array.from(finnhubSymbolsToFetch);
   if (finnhubList.length > 0 && finnhubKey) {
     const chunkSize = 3;
@@ -864,6 +1134,26 @@ export function resolveAssetLiveQuote(
         symbol: routed.symbol,
         fetchedAt: q.fetchedAt,
         isMarketClosed: !bymaOpen,
+      };
+    }
+    return null;
+  }
+
+  if (routed.route === 'argentinadatos_fci') {
+    const q = quotes[routed.cacheKey];
+    if (q && Number(q.price) > 0) {
+      return {
+        price: Number(q.price),
+        vcpPer1000: Number(q.vcpPer1000) || Number(q.price) * 1000,
+        changePct: Number(q.changePct) || 0,
+        currency: asset.currency || 'ARS',
+        source: 'live',
+        provider: 'cafci',
+        panel: routed.panel,
+        fundName: q.fundName || routed.fundName,
+        quoteDate: q.quoteDate || '',
+        fetchedAt: q.fetchedAt,
+        isMarketClosed: false,
       };
     }
     return null;

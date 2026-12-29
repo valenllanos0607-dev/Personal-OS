@@ -330,14 +330,14 @@ export default function FinanceModule({
     [setMarketQuotes]
   );
 
-  // Key fingerprint of unit-based tickers/ratios to trigger initial smart refresh when assets change
+  // Key fingerprint of unit-based tickers/ratios/FCI funds to trigger smart refresh when assets change
   const assetQuoteSignature = useMemo(() => {
     return (finance.assets || [])
       .map(
         (a) =>
           `${a.assetType || ''}:${a.ticker || ''}:${a.underlyingTicker || ''}:${
             a.cedearRatio || ''
-          }`
+          }:${a.fciPanel || ''}:${a.fciFundName || ''}`
       )
       .sort()
       .join('|');
