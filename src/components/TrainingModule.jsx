@@ -39,6 +39,7 @@ import {
   findTaxonomySubcategory,
   formatSessionTag,
   getDaySessions,
+  getSessionItems,
 } from '../data/trainingTaxonomy.js';
 import {
   createId,
@@ -126,10 +127,9 @@ function LoadTooltip({ active, payload }) {
 
 function createEmptyDraft(taxonomy) {
   const firstCat = taxonomy[0] || DEFAULT_TRAINING_TAXONOMY[0];
-  const firstSub = firstCat?.subcategories?.[0];
   return {
-    categoryId: firstCat?.id || 'artes_marciales',
-    subcategoryId: firstSub?.id || 'bjj_nogi',
+    activeCategoryId: firstCat?.id || 'artes_marciales',
+    selectedItems: [],
     details: {},
     durationMin: '60',
     rpe: 7,
@@ -172,11 +172,34 @@ export default function TrainingModule({
   const [syncResult, setSyncResult] = useState(null);
   const fileInputRef = useRef(null);
 
-  const activeCategory = findTaxonomyCategory(trainingTaxonomy, draft.categoryId);
-  const activeSubcategory = findTaxonomySubcategory(
+  const activeCategory = findTaxonomyCategory(
     trainingTaxonomy,
-    draft.categoryId,
-    draft.subcategoryId
+    draft.activeCategoryId
+  );
+  const selectedItems = draft.selectedItems || [];
+
+  const activeContextTypes = useMemo(() => {
+    const types = new Set();
+    for (const item of selectedItems) {
+      const sub = findTaxonomySubcategory(
+        trainingTaxonomy,
+        item.categoryId,
+        item.subcategoryId
+      );
+      if (sub?.contextType && sub.contextType !== 'none') {
+        types.add(sub.contextType);
+      }
+    }
+    return types;
+  }, [selectedItems, trainingTaxonomy]);
+
+  const hasNonMmaMartialArt = useMemo(
+    () =>
+      selectedItems.some(
+        (item) =>
+          item.categoryId === 'artes_marciales' && item.subcategoryId !== 'mma'
+      ) && !selectedItems.some((item) => item.subcategoryId === 'mma'),
+    [selectedItems]
   );
 
   const handleDateChange = (nextDate) => {
@@ -223,35 +246,58 @@ export default function TrainingModule({
     }));
   };
 
-  // 2-level hierarchy selection handlers
+  // Multi-category / multi-discipline selection handlers
   const handleSelectMainCategory = (catId) => {
-    const cat = findTaxonomyCategory(trainingTaxonomy, catId);
-    const firstSub = cat?.subcategories?.[0];
     setDraft((prev) => ({
       ...prev,
-      categoryId: catId,
-      subcategoryId: firstSub?.id || '',
-      details: {},
+      activeCategoryId: catId,
     }));
   };
 
-  const handleSelectSubcategory = (subId) => {
-    setDraft((prev) => ({
-      ...prev,
-      subcategoryId: subId,
-      details: {},
-    }));
+  const handleToggleSubcategory = (catId, subId) => {
+    setDraft((prev) => {
+      const current = prev.selectedItems || [];
+      const exists = current.some(
+        (item) => item.categoryId === catId && item.subcategoryId === subId
+      );
+      let nextItems;
+      if (exists) {
+        nextItems = current.filter(
+          (item) => !(item.categoryId === catId && item.subcategoryId === subId)
+        );
+      } else {
+        nextItems = [...current, { categoryId: catId, subcategoryId: subId }];
+      }
+
+      const nextDetails = { ...(prev.details || {}) };
+      const stillHasNonMma =
+        nextItems.some(
+          (i) => i.categoryId === 'artes_marciales' && i.subcategoryId !== 'mma'
+        ) && !nextItems.some((i) => i.subcategoryId === 'mma');
+      if (!stillHasNonMma) {
+        delete nextDetails.forMma;
+      }
+
+      return {
+        ...prev,
+        selectedItems: nextItems,
+        details: nextDetails,
+      };
+    });
   };
 
   const handleSaveSession = (e) => {
     e.preventDefault();
-    if (!draft.categoryId || !draft.subcategoryId) return;
+    const items = draft.selectedItems || [];
+    if (items.length === 0) return;
 
+    const primary = items[0];
     const durNum = Number.parseInt(String(draft.durationMin || ''), 10);
     const sessionObj = {
       id: editingSessionId || createId('ses'),
-      categoryId: draft.categoryId,
-      subcategoryId: draft.subcategoryId,
+      categoryId: primary.categoryId,
+      subcategoryId: primary.subcategoryId,
+      subcategories: items,
       details: { ...(draft.details || {}) },
       durationMin: Number.isFinite(durNum) && durNum > 0 ? durNum : null,
       rpe: draft.rpe || null,
@@ -275,15 +321,35 @@ export default function TrainingModule({
     setEditingSessionId(null);
     setDraft((prev) => ({
       ...prev,
+      selectedItems: [],
+      details: {},
       notes: '',
     }));
   };
 
   const handleEditSession = (session) => {
+    const items = getSessionItems(session);
+    const primaryCat =
+      items[0]?.categoryId ||
+      session.categoryId ||
+      trainingTaxonomy[0]?.id ||
+      'artes_marciales';
     setEditingSessionId(session.id);
     setDraft({
-      categoryId: session.categoryId,
-      subcategoryId: session.subcategoryId,
+      activeCategoryId: primaryCat,
+      selectedItems:
+        items.length > 0
+          ? items
+          : [
+              {
+                categoryId: primaryCat,
+                subcategoryId:
+                  session.subcategoryId ||
+                  findTaxonomyCategory(trainingTaxonomy, primaryCat)
+                    ?.subcategories?.[0]?.id ||
+                  'bjj_nogi',
+              },
+            ],
       details: { ...(session.details || {}) },
       durationMin: session.durationMin ? String(session.durationMin) : '',
       rpe: session.rpe || null,
@@ -447,19 +513,40 @@ export default function TrainingModule({
     );
     for (const r of sorted) {
       for (const s of getDaySessions(r)) {
-        const cat = findTaxonomyCategory(trainingTaxonomy, s.categoryId);
-        const sub = findTaxonomySubcategory(
-          trainingTaxonomy,
-          s.categoryId,
-          s.subcategoryId
-        );
-        const ctx = Object.values(s.details || {}).filter(Boolean).join(' · ');
+        const items = getSessionItems(s);
+        const catLabels = Array.from(
+          new Set(
+            items.map(
+              (item) =>
+                findTaxonomyCategory(trainingTaxonomy, item.categoryId)?.label ||
+                item.categoryId
+            )
+          )
+        ).join(' + ');
+        const subLabels = items
+          .map(
+            (item) =>
+              findTaxonomySubcategory(
+                trainingTaxonomy,
+                item.categoryId,
+                item.subcategoryId
+              )?.label || item.subcategoryId
+          )
+          .join(' + ');
+        const finalSub =
+          s.details?.forMma && !items.some((i) => i.subcategoryId === 'mma')
+            ? `${subLabels} para MMA`
+            : subLabels;
+        const ctx = Object.entries(s.details || {})
+          .filter(([k, v]) => k !== 'forMma' && Boolean(v))
+          .map(([, v]) => v)
+          .join(' · ');
         const safeNotes = (s.notes || '').replace(/"/g, '""');
         lines.push(
           [
             r.date,
-            `"${cat?.label || s.categoryId}"`,
-            `"${sub?.label || s.subcategoryId}"`,
+            `"${catLabels || s.categoryId}"`,
+            `"${finalSub || s.subcategoryId}"`,
             `"${ctx}"`,
             s.durationMin ?? '',
             s.rpe ?? '',
@@ -562,7 +649,13 @@ export default function TrainingModule({
 
     const byCategoryCount = {};
     for (const s of weekSessions) {
-      byCategoryCount[s.categoryId] = (byCategoryCount[s.categoryId] || 0) + 1;
+      const uniqueCats = new Set(
+        getSessionItems(s).map((item) => item.categoryId)
+      );
+      if (uniqueCats.size === 0 && s.categoryId) uniqueCats.add(s.categoryId);
+      for (const cid of uniqueCats) {
+        byCategoryCount[cid] = (byCategoryCount[cid] || 0) + 1;
+      }
     }
 
     const last7 = [...allLogs]
@@ -621,8 +714,6 @@ export default function TrainingModule({
     () => computeWeeklyLoadMetrics(trainingLogs),
     [trainingLogs]
   );
-
-  const contextType = activeSubcategory?.contextType || 'none';
 
   return (
     <div className="space-y-5">
@@ -882,43 +973,71 @@ export default function TrainingModule({
               )}
             </div>
 
-            {/* Level 1: Main Categories */}
+            {/* Level 1: Main Categories (browse & combine across categories) */}
             <div className="space-y-1.5">
-              <p className="text-[11px] text-zinc-500">1. Categoría principal</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-zinc-500">
+                  1. Categoría principal
+                </p>
+                <span className="text-[10px] text-zinc-500">
+                  Podés combinar 2 o más disciplinas
+                </span>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {trainingTaxonomy.map((cat) => {
-                  const selected = draft.categoryId === cat.id;
+                  const isBrowsing = draft.activeCategoryId === cat.id;
+                  const countInCat = selectedItems.filter(
+                    (i) => i.categoryId === cat.id
+                  ).length;
                   return (
                     <button
                       key={cat.id}
                       type="button"
                       onClick={() => handleSelectMainCategory(cat.id)}
                       className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 px-3 text-xs font-medium transition-all active:scale-[0.98] cursor-pointer ${
-                        selected
+                        isBrowsing
                           ? cat.chipClass
+                          : countInCat > 0
+                          ? 'border-white/25 bg-[#121218] text-zinc-200 hover:border-zinc-500'
                           : 'border-[#1E1E24] bg-[#0C0C0E] text-zinc-400 hover:border-[#2C2C36] hover:text-zinc-200'
                       }`}
                     >
                       <span className={`h-2 w-2 rounded-full ${cat.dotClass}`} />
                       <span className="truncate">{cat.label}</span>
+                      {countInCat > 0 && (
+                        <span className="mono-num rounded-full bg-white/15 px-1.5 py-0.2 text-[10px] leading-tight text-white">
+                          {countInCat}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Level 2: Subcategories */}
+            {/* Level 2: Multi-select Subcategories */}
             {activeCategory && (
-              <div className="space-y-1.5">
-                <p className="text-[11px] text-zinc-500">2. Disciplina / foco</p>
+              <div className="space-y-2">
+                <p className="text-[11px] text-zinc-500">
+                  2. Disciplinas / focos{' '}
+                  <span className="text-zinc-600">
+                    (tocá para sumar o quitar · ej. Hipertrofia + Pliometría)
+                  </span>
+                </p>
                 <div className="flex flex-wrap gap-1.5">
                   {(activeCategory.subcategories || []).map((sub) => {
-                    const selected = draft.subcategoryId === sub.id;
+                    const selected = selectedItems.some(
+                      (i) =>
+                        i.categoryId === activeCategory.id &&
+                        i.subcategoryId === sub.id
+                    );
                     return (
                       <button
                         key={sub.id}
                         type="button"
-                        onClick={() => handleSelectSubcategory(sub.id)}
+                        onClick={() =>
+                          handleToggleSubcategory(activeCategory.id, sub.id)
+                        }
                         className={`rounded-xl border px-3 py-2 text-xs transition-all active:scale-[0.98] cursor-pointer ${
                           selected
                             ? 'border-white/40 bg-white text-black font-medium'
@@ -930,16 +1049,115 @@ export default function TrainingModule({
                     );
                   })}
                 </div>
+
+                {/* Selected Combination Preview Strip */}
+                {selectedItems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[10px] text-zinc-500 mr-0.5">
+                      Sesión:
+                    </span>
+                    {selectedItems.map((item) => {
+                      const cat = findTaxonomyCategory(
+                        trainingTaxonomy,
+                        item.categoryId
+                      );
+                      const sub = findTaxonomySubcategory(
+                        trainingTaxonomy,
+                        item.categoryId,
+                        item.subcategoryId
+                      );
+                      return (
+                        <span
+                          key={`${item.categoryId}:${item.subcategoryId}`}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] ${
+                            cat?.badgeClass ||
+                            'border-zinc-700 bg-zinc-800 text-zinc-300'
+                          }`}
+                        >
+                          <span>{sub?.label || item.subcategoryId}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleSubcategory(
+                                item.categoryId,
+                                item.subcategoryId
+                              )
+                            }
+                            className="opacity-70 hover:opacity-100 cursor-pointer"
+                            aria-label={`Quitar ${sub?.label || item.subcategoryId}`}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                    {draft.details?.forMma && hasNonMmaMartialArt && (
+                      <span className="rounded-lg border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-200">
+                        para MMA
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          selectedItems: [],
+                          details: {},
+                        }))
+                      }
+                      className="text-[10px] text-zinc-500 hover:text-zinc-200 underline underline-offset-2 ml-1 cursor-pointer"
+                    >
+                      Limpiar
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Contextual Quick Fields based on Subcategory */}
-            {contextType === 'strength' && (
+            {/* Contextual Martial Arts Toggle: "Para MMA" (ej. Boxeo para MMA, BJJ para MMA) */}
+            {hasNonMmaMartialArt && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/20 bg-rose-500/[0.04] px-3 py-2.5">
+                <div>
+                  <p className="text-xs font-medium text-rose-200">
+                    Enfoque aplicado a MMA
+                  </p>
+                  <p className="text-[11px] text-zinc-500">
+                    Ej. Boxeo para MMA, BJJ No-Gi para MMA o Wrestling para MMA
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((p) => ({
+                      ...p,
+                      details: {
+                        ...p.details,
+                        forMma: !p.details?.forMma,
+                      },
+                    }))
+                  }
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    draft.details?.forMma
+                      ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                      : 'border-[#26262E] bg-[#0B0B0E] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {draft.details?.forMma ? '✓ Para MMA' : '+ Para MMA'}
+                </button>
+              </div>
+            )}
+
+            {/* Contextual Quick Fields (supports multiple active contexts simultaneously!) */}
+            {activeContextTypes.has('strength') && (
               <div className="space-y-1.5 rounded-xl border border-[#1A1A22] bg-[#0B0B0E] p-3">
-                <p className="text-[11px] text-zinc-400">Foco muscular</p>
+                <p className="text-[11px] text-zinc-400">
+                  Foco muscular (Fuerza / Hipertrofia)
+                </p>
                 <div className="flex flex-wrap gap-1.5">
                   {STRENGTH_FOCUS_OPTIONS.map((opt) => {
-                    const selected = draft.details?.focus === opt;
+                    const selected =
+                      (draft.details?.strengthFocus || draft.details?.focus) ===
+                      opt;
                     return (
                       <button
                         key={opt}
@@ -949,7 +1167,8 @@ export default function TrainingModule({
                             ...p,
                             details: {
                               ...p.details,
-                              focus: selected ? undefined : opt,
+                              strengthFocus: selected ? undefined : opt,
+                              focus: undefined,
                             },
                           }))
                         }
@@ -967,12 +1186,14 @@ export default function TrainingModule({
               </div>
             )}
 
-            {contextType === 'power' && (
+            {activeContextTypes.has('power') && (
               <div className="space-y-1.5 rounded-xl border border-[#1A1A22] bg-[#0B0B0E] p-3">
-                <p className="text-[11px] text-zinc-400">Tipo de trabajo explosivo</p>
+                <p className="text-[11px] text-zinc-400">
+                  Trabajo explosivo (Potencia / Pliometría)
+                </p>
                 <div className="flex flex-wrap gap-1.5">
                   {POWER_FOCUS_OPTIONS.map((opt) => {
-                    const selected = draft.details?.focus === opt;
+                    const selected = draft.details?.powerFocus === opt;
                     return (
                       <button
                         key={opt}
@@ -982,7 +1203,7 @@ export default function TrainingModule({
                             ...p,
                             details: {
                               ...p.details,
-                              focus: selected ? undefined : opt,
+                              powerFocus: selected ? undefined : opt,
                             },
                           }))
                         }
@@ -1000,7 +1221,7 @@ export default function TrainingModule({
               </div>
             )}
 
-            {contextType === 'cardio' && (
+            {activeContextTypes.has('cardio') && (
               <div className="space-y-3 rounded-xl border border-[#1A1A22] bg-[#0B0B0E] p-3">
                 <div className="space-y-1.5">
                   <p className="text-[11px] text-zinc-400">Zona cardíaca</p>
@@ -1066,7 +1287,7 @@ export default function TrainingModule({
               </div>
             )}
 
-            {contextType === 'endurance' && (
+            {activeContextTypes.has('endurance') && (
               <div className="space-y-1.5 rounded-xl border border-[#1A1A22] bg-[#0B0B0E] p-3">
                 <p className="text-[11px] text-zinc-400">Tipo de resistencia</p>
                 <div className="flex flex-wrap gap-1.5">
@@ -1182,11 +1403,16 @@ export default function TrainingModule({
 
             <button
               type="submit"
-              className="w-full sm:w-auto flex items-center justify-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-medium text-black hover:opacity-90 active:scale-[0.99] transition-all cursor-pointer"
+              disabled={selectedItems.length === 0}
+              className="w-full sm:w-auto flex items-center justify-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs font-medium text-black hover:opacity-90 active:scale-[0.99] disabled:opacity-40 transition-all cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={2.4} />
               <span>
-                {editingSessionId ? 'Actualizar sesión' : 'Agregar sesión al día'}
+                {editingSessionId
+                  ? 'Actualizar sesión'
+                  : selectedItems.length === 0
+                  ? 'Elegí al menos 1 disciplina'
+                  : 'Agregar sesión al día'}
               </span>
             </button>
           </form>

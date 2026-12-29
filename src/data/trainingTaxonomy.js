@@ -151,21 +151,59 @@ export function getDaySessions(log) {
 }
 
 /**
+ * Returns the normalized array of `{ categoryId, subcategoryId }` pairs for a session
+ * (backward-compatible with single-category sessions).
+ */
+export function getSessionItems(session) {
+  if (!session) return [];
+  if (Array.isArray(session.subcategories) && session.subcategories.length > 0) {
+    return session.subcategories
+      .filter((item) => item && item.categoryId && item.subcategoryId)
+      .map((item) => ({
+        categoryId: item.categoryId,
+        subcategoryId: item.subcategoryId,
+      }));
+  }
+  if (session.categoryId && session.subcategoryId) {
+    return [
+      {
+        categoryId: session.categoryId,
+        subcategoryId: session.subcategoryId,
+      },
+    ];
+  }
+  return [];
+}
+
+/**
  * Formats a clean compact tag label such as:
- * "BJJ No-Gi · 90m" or "Cardio · Z2 · 40m" or "Fuerza / Hipertrofia · Tren superior · 60m"
+ * "Fuerza / Hipertrofia + Potencia / Pliometría · Tren superior · Saltos · 75m"
+ * "Boxeo para MMA · 90m"
+ * "BJJ No-Gi para MMA · 75m"
  */
 export function formatSessionTag(session, taxonomy = DEFAULT_TRAINING_TAXONOMY) {
-  const sub = findTaxonomySubcategory(
-    taxonomy,
-    session.categoryId,
-    session.subcategoryId
-  );
-  const parts = [sub?.label || session.subcategoryId || 'Sesión'];
+  const items = getSessionItems(session);
+  const labels = items.map((item) => {
+    const sub = findTaxonomySubcategory(
+      taxonomy,
+      item.categoryId,
+      item.subcategoryId
+    );
+    return sub?.label || item.subcategoryId || 'Sesión';
+  });
 
   const d = session.details || {};
+  let mainLabel = labels.length > 0 ? labels.join(' + ') : 'Sesión';
+  if (d.forMma && !items.some((i) => i.subcategoryId === 'mma')) {
+    mainLabel = `${mainLabel} para MMA`;
+  }
+
+  const parts = [mainLabel];
   if (d.zone) parts.push(d.zone);
   if (d.modality) parts.push(d.modality);
-  if (d.focus) parts.push(d.focus);
+  if (d.strengthFocus) parts.push(d.strengthFocus);
+  if (d.powerFocus) parts.push(d.powerFocus);
+  if (d.focus && !d.strengthFocus && !d.powerFocus) parts.push(d.focus);
   if (d.enduranceType) parts.push(d.enduranceType);
   if (session.durationMin) parts.push(`${session.durationMin}m`);
 
