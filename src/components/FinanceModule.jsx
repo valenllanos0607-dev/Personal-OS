@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -27,8 +27,9 @@ import {
 import { FINANCE_CATEGORIES } from '../data/initialData.js';
 import { FINANCE_ICONS_MAP } from './SettingsModule.jsx';
 import PortfolioSection, { computeAssetValuation } from './PortfolioSection.jsx';
-import WalletImportModal from './WalletImportModal.jsx';
 import PaymentMethodsEditor from './PaymentMethodsEditor.jsx';
+
+const WalletImportModal = lazy(() => import('./WalletImportModal.jsx'));
 import {
   DOLAR_REFERENCE_OPTIONS,
   fetchLiveDolarRates,
@@ -46,7 +47,7 @@ import {
   WALLET_OPTIONS,
   formatAssignedCardLabel,
   getWalletMeta,
-} from '../utils/walletParser.js';
+} from '../utils/paymentMethods.js';
 import {
   capitalizeFirst,
   createId,
@@ -2341,19 +2342,23 @@ export default function FinanceModule({
         </div>
       )}
 
-      {/* Modal: Importar / Billeteras */}
-      <WalletImportModal
-        open={showWalletModal}
-        onClose={() => setShowWalletModal(false)}
-        categories={categories}
-        paymentMethods={activePaymentMethods}
-        existingTransactions={finance.transactions}
-        onConfirmTransactions={handleConfirmWalletImports}
-        initialSharedText={incomingSharedText}
-        onConsumeSharedText={onConsumeSharedText}
-        initialSharedImage={incomingSharedImage}
-        onConsumeSharedImage={onConsumeSharedImage}
-      />
+      {/* Modal: Importar / Billeteras (lazy loaded with xlsx + OCR only when opened) */}
+      {showWalletModal && (
+        <Suspense fallback={null}>
+          <WalletImportModal
+            open={showWalletModal}
+            onClose={() => setShowWalletModal(false)}
+            categories={categories}
+            paymentMethods={activePaymentMethods}
+            existingTransactions={finance.transactions}
+            onConfirmTransactions={handleConfirmWalletImports}
+            initialSharedText={incomingSharedText}
+            onConsumeSharedText={onConsumeSharedText}
+            initialSharedImage={incomingSharedImage}
+            onConsumeSharedImage={onConsumeSharedImage}
+          />
+        </Suspense>
+      )}
 
       {/* Modal: Gestionar métodos de pago */}
       {showPaymentMethodsModal && setPaymentMethods && (

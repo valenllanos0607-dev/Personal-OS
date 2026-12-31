@@ -15,9 +15,11 @@ import {
   GraduationCap,
   Moon,
   Pencil,
+  Pin,
   Play,
   Plus,
   Radar,
+  StickyNote,
   Trash2,
   X,
 } from 'lucide-react';
@@ -53,6 +55,7 @@ import {
 const DEFAULT_BLOCK_ORDER = [
   'exam',
   'radar',
+  'mental_notes',
   'workpulse',
   'priorities',
   'summary',
@@ -62,11 +65,30 @@ const DEFAULT_BLOCK_ORDER = [
 const BLOCK_LABELS = {
   exam: 'Próximo examen',
   radar: 'Radar · Próximo evento',
+  mental_notes: 'Notas mentales · Recordatorios rápidos',
   workpulse: 'Deep work · WorkPulse',
   priorities: 'Prioridades de hoy',
   summary: 'Resumen diario en tiempo real',
   night_journal: 'Bitácora nocturna · Cierre del día',
 };
+
+function formatMentalNoteTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const today = getTodayISO();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const dateISO = `${y}-${m}-${day}`;
+  const hhmm = new Intl.DateTimeFormat('es-AR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(d);
+  if (dateISO === today) return `Hoy ${hhmm}`;
+  return `${formatShortDate(dateISO)} · ${hhmm}`;
+}
 
 export default function HomeModule({
   home,
@@ -95,6 +117,7 @@ export default function HomeModule({
   const [editingHome, setEditingHome] = useState(false);
   const [nightOpen, setNightOpen] = useState(false);
   const [showPastClosures, setShowPastClosures] = useState(false);
+  const [mentalNoteInput, setMentalNoteInput] = useState('');
 
   const todayISO = getTodayISO();
   const nowDate = new Date();
@@ -108,7 +131,7 @@ export default function HomeModule({
     Array.isArray(home.blockOrder) && home.blockOrder.length > 0
       ? home.blockOrder
       : DEFAULT_BLOCK_ORDER;
-  const topAutoBlocks = ['exam', 'radar'];
+  const topAutoBlocks = ['exam', 'radar', 'mental_notes'];
   const blockOrder = [
     ...topAutoBlocks.filter((id) => !storedOrder.includes(id)),
     ...storedOrder.filter((id) => DEFAULT_BLOCK_ORDER.includes(id)),
@@ -116,6 +139,70 @@ export default function HomeModule({
       (id) => !topAutoBlocks.includes(id) && !storedOrder.includes(id)
     ),
   ];
+
+  // Quick mental notes (scratchpad reminders synced via pos_home_v1)
+  const mentalNotes = Array.isArray(home.mentalNotes) ? home.mentalNotes : [];
+  const sortedMentalNotes = [...mentalNotes].sort((a, b) => {
+    const doneDiff = (a.done ? 1 : 0) - (b.done ? 1 : 0);
+    if (doneDiff !== 0) return doneDiff;
+    const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+    if (pinDiff !== 0) return pinDiff;
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
+  const activeMentalNotesCount = mentalNotes.filter((n) => !n.done).length;
+  const doneMentalNotesCount = mentalNotes.length - activeMentalNotesCount;
+
+  const handleAddMentalNote = (e) => {
+    e.preventDefault();
+    const text = mentalNoteInput.trim();
+    if (!text) return;
+    setHome((prev) => ({
+      ...prev,
+      mentalNotes: [
+        {
+          id: createId('mn'),
+          text,
+          done: false,
+          pinned: false,
+          createdAt: new Date().toISOString(),
+        },
+        ...(Array.isArray(prev.mentalNotes) ? prev.mentalNotes : []),
+      ],
+    }));
+    setMentalNoteInput('');
+  };
+
+  const handleToggleMentalNote = (id) => {
+    setHome((prev) => ({
+      ...prev,
+      mentalNotes: (prev.mentalNotes || []).map((n) =>
+        n.id === id ? { ...n, done: !n.done } : n
+      ),
+    }));
+  };
+
+  const handlePinMentalNote = (id) => {
+    setHome((prev) => ({
+      ...prev,
+      mentalNotes: (prev.mentalNotes || []).map((n) =>
+        n.id === id ? { ...n, pinned: !n.pinned } : n
+      ),
+    }));
+  };
+
+  const handleDeleteMentalNote = (id) => {
+    setHome((prev) => ({
+      ...prev,
+      mentalNotes: (prev.mentalNotes || []).filter((n) => n.id !== id),
+    }));
+  };
+
+  const handleClearDoneMentalNotes = () => {
+    setHome((prev) => ({
+      ...prev,
+      mentalNotes: (prev.mentalNotes || []).filter((n) => !n.done),
+    }));
+  };
   const hiddenBlocks = Array.isArray(home.hiddenBlocks) ? home.hiddenBlocks : [];
   const nearestExam = getNearestExam(exams, todayISO);
   const nearestEvent = getSortedUpcomingEvents(radarEvents, todayISO)[0] || null;
@@ -506,6 +593,147 @@ export default function HomeModule({
             </button>
           </section>
         )
+      );
+    }
+
+    if (blockId === 'mental_notes') {
+      return wrapEditable(
+        <section
+          key="mental_notes"
+          className="surface-card p-5 space-y-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-500/25 bg-amber-500/10 text-amber-300">
+                <StickyNote className="h-4 w-4" strokeWidth={1.85} />
+              </div>
+              <div>
+                <h2 className="text-lg text-zinc-100 leading-tight">
+                  Notas mentales
+                </h2>
+                <p className="text-xs text-zinc-500">
+                  Anotá en 2 patadas para no olvidarte
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {activeMentalNotesCount > 0 && (
+                <span className="mono-num rounded-full border border-[#24242A] bg-[#141418] px-2.5 py-0.5 text-[11px] text-zinc-300">
+                  {activeMentalNotesCount}{' '}
+                  {activeMentalNotesCount === 1 ? 'pendiente' : 'pendientes'}
+                </span>
+              )}
+              {doneMentalNotesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearDoneMentalNotes}
+                  className="text-[11px] text-zinc-500 hover:text-zinc-200 underline underline-offset-2 cursor-pointer"
+                >
+                  Limpiar tachadas ({doneMentalNotesCount})
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 1-line ultra-fast capture bar */}
+          <form
+            onSubmit={handleAddMentalNote}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={mentalNoteInput}
+              onChange={(e) => setMentalNoteInput(e.target.value)}
+              placeholder="Ej. Dejé el buzo en el auto, descongelar comida, mandar mail..."
+              className="flex-1 rounded-xl border border-[#222228] bg-[#060608] px-3.5 py-2.5 text-base sm:text-sm text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+            />
+            <button
+              type="submit"
+              disabled={!mentalNoteInput.trim()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-xs font-medium text-black hover:opacity-90 disabled:opacity-35 transition-opacity cursor-pointer shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={2.4} />
+              <span>Anotar</span>
+            </button>
+          </form>
+
+          {/* Compact scratchpad list */}
+          {sortedMentalNotes.length > 0 && (
+            <div className="divide-y divide-[#15151B] rounded-xl border border-[#19191E] bg-[#08080A] overflow-hidden">
+              {sortedMentalNotes.map((note) => (
+                <div
+                  key={note.id}
+                  className={`group flex items-center justify-between gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-[#101015] ${
+                    note.done ? 'opacity-50' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleMentalNote(note.id)}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <span
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                        note.done
+                          ? 'border-white bg-white text-black'
+                          : note.pinned
+                          ? 'border-amber-400/50 bg-amber-500/10'
+                          : 'border-zinc-700 bg-transparent hover:border-zinc-500'
+                      }`}
+                    >
+                      {note.done && (
+                        <Check className="h-3.5 w-3.5" strokeWidth={2.6} />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`text-sm leading-snug break-words ${
+                          note.done
+                            ? 'line-through text-zinc-500'
+                            : 'text-zinc-100'
+                        }`}
+                      >
+                        {note.text}
+                      </p>
+                      {note.createdAt && (
+                        <p className="mono-num text-[10px] text-zinc-600 mt-0.5">
+                          {formatMentalNoteTime(note.createdAt)}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!note.done && (
+                      <button
+                        type="button"
+                        onClick={() => handlePinMentalNote(note.id)}
+                        aria-label="Fijar nota"
+                        title={note.pinned ? 'Quitar fijado' : 'Fijar arriba'}
+                        className={`rounded-lg p-1.5 transition-colors cursor-pointer ${
+                          note.pinned
+                            ? 'text-amber-400 bg-amber-500/10'
+                            : 'text-zinc-600 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:text-zinc-200'
+                        }`}
+                      >
+                        <Pin className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteMentalNote(note.id)}
+                      aria-label="Eliminar nota"
+                      className="rounded-lg p-1.5 text-zinc-600 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       );
     }
 

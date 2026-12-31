@@ -19,7 +19,7 @@ import {
   ASSIGNED_CARD_TYPES,
   PAYMENT_METHOD_KINDS,
   formatAssignedCardLabel,
-} from '../utils/walletParser.js';
+} from '../utils/paymentMethods.js';
 import { createId } from '../utils/storage.js';
 
 const KIND_ICONS = {

@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import Navigation from './components/Navigation.jsx';
 import HomeModule from './components/HomeModule.jsx';
-import FinanceModule from './components/FinanceModule.jsx';
-import FocusModule from './components/FocusModule.jsx';
-import TrainingModule from './components/TrainingModule.jsx';
-import MindModule from './components/MindModule.jsx';
-import SettingsModule from './components/SettingsModule.jsx';
 import VoiceCopilot from './components/VoiceCopilot.jsx';
-import WeeklyReviewModal from './components/WeeklyReviewModal.jsx';
+
+const FinanceModule = lazy(() => import('./components/FinanceModule.jsx'));
+const FocusModule = lazy(() => import('./components/FocusModule.jsx'));
+const TrainingModule = lazy(() => import('./components/TrainingModule.jsx'));
+const MindModule = lazy(() => import('./components/MindModule.jsx'));
+const SettingsModule = lazy(() => import('./components/SettingsModule.jsx'));
+const WeeklyReviewModal = lazy(() => import('./components/WeeklyReviewModal.jsx'));
 import {
   FINANCE_CATEGORIES,
   MIND_CATEGORIES,
@@ -27,7 +28,7 @@ import {
   DEFAULT_TRAINING_TAXONOMY,
   getDaySessions,
 } from './data/trainingTaxonomy.js';
-import { WALLET_OPTIONS } from './utils/walletParser.js';
+import { WALLET_OPTIONS } from './utils/paymentMethods.js';
 import {
   buildObsidianGraph,
   serializeObsidianNote,
@@ -78,7 +79,8 @@ const VALID_TABS = new Set([
 ]);
 
 export default function App() {
-  const [storedTab, setStoredTab] = useLocalStorage('pos_active_tab_v1', 'home');
+  // Always open on Home when launching the app
+  const [storedTab, setStoredTab] = useState('home');
   const [focusSubTab, setFocusSubTab] = useLocalStorage(
     'pos_focus_subtab_v1',
     'habitos'
@@ -261,20 +263,30 @@ export default function App() {
     }
   }, [trainingTaxonomy, setTrainingTaxonomy]);
 
-  // Derived Obsidian graph (nodes + folder-colored categories) when connected
+  // Derived Obsidian graph (lazy-computed only when Mind or Weekly Review needs it)
   const obsidianGraph = useMemo(() => {
     if (!obsidianMeta?.connected) return null;
+    if (activeTab !== 'mente' && !showWeeklyReview) return null;
     return buildObsidianGraph(obsidianFiles, obsidianNodePositions);
-  }, [obsidianMeta?.connected, obsidianFiles, obsidianNodePositions]);
+  }, [
+    obsidianMeta?.connected,
+    obsidianFiles,
+    obsidianNodePositions,
+    activeTab,
+    showWeeklyReview,
+  ]);
 
-  // Auto-sync GitHub Vault on load if previously connected in GitHub mode
+  // Auto-sync GitHub Vault gently after initial Home render so startup stays snappy
   useEffect(() => {
     if (
       obsidianMeta?.connected &&
       (obsidianConfig?.mode || 'github') === 'github' &&
       obsidianConfig?.repo
     ) {
-      handleSyncObsidianGitHub(true);
+      const id = window.setTimeout(() => {
+        handleSyncObsidianGitHub(true);
+      }, 1500);
+      return () => window.clearTimeout(id);
     }
   }, []);
 
@@ -1774,124 +1786,134 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'finanzas' && (
-            <FinanceModule
-              finance={finance}
-              setFinance={setFinance}
-              categories={financeCategories}
-              paymentMethods={paymentMethods}
-              setPaymentMethods={setPaymentMethods}
-              marketQuotes={marketQuotes}
-              setMarketQuotes={setMarketQuotes}
-              onOpenFinanceSettings={() => handleNavigate('ajustes', 'finanzas')}
-              incomingSharedText={incomingSharedText}
-              onConsumeSharedText={() => setIncomingSharedText('')}
-              incomingSharedImage={incomingSharedImage}
-              onConsumeSharedImage={() => setIncomingSharedImage(null)}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="surface-card p-6 space-y-3 animate-pulse">
+                <div className="h-5 w-36 rounded-lg bg-[#16161C]" />
+                <div className="h-24 w-full rounded-xl bg-[#111116]" />
+                <div className="h-32 w-full rounded-xl bg-[#111116]" />
+              </div>
+            }
+          >
+            {activeTab === 'finanzas' && (
+              <FinanceModule
+                finance={finance}
+                setFinance={setFinance}
+                categories={financeCategories}
+                paymentMethods={paymentMethods}
+                setPaymentMethods={setPaymentMethods}
+                marketQuotes={marketQuotes}
+                setMarketQuotes={setMarketQuotes}
+                onOpenFinanceSettings={() => handleNavigate('ajustes', 'finanzas')}
+                incomingSharedText={incomingSharedText}
+                onConsumeSharedText={() => setIncomingSharedText('')}
+                incomingSharedImage={incomingSharedImage}
+                onConsumeSharedImage={() => setIncomingSharedImage(null)}
+              />
+            )}
 
-          {activeTab === 'foco' && (
-            <FocusModule
-              subTab={focusSubTab}
-              onSelectSubTab={setFocusSubTab}
-              habits={habits}
-              setHabits={setHabits}
-              planning={planning}
-              setPlanning={setPlanning}
-              exams={exams}
-              setExams={setExams}
-              projects={projects}
-              setProjects={setProjects}
-              radarEvents={radarEvents}
-              setRadarEvents={setRadarEvents}
-              workPulse={workPulse}
-              nowMs={nowMs}
-              onStartStudyExam={handleStartStudyExam}
-            />
-          )}
+            {activeTab === 'foco' && (
+              <FocusModule
+                subTab={focusSubTab}
+                onSelectSubTab={setFocusSubTab}
+                habits={habits}
+                setHabits={setHabits}
+                planning={planning}
+                setPlanning={setPlanning}
+                exams={exams}
+                setExams={setExams}
+                projects={projects}
+                setProjects={setProjects}
+                radarEvents={radarEvents}
+                setRadarEvents={setRadarEvents}
+                workPulse={workPulse}
+                nowMs={nowMs}
+                onStartStudyExam={handleStartStudyExam}
+              />
+            )}
 
-          {activeTab === 'entreno' && (
-            <TrainingModule
-              trainingLogs={trainingLogs}
-              setTrainingLogs={setTrainingLogs}
-              trainingTaxonomy={trainingTaxonomy}
-              incomingSharedFile={incomingSharedFile}
-              onConsumeSharedFile={() => setIncomingSharedFile(null)}
-            />
-          )}
+            {activeTab === 'entreno' && (
+              <TrainingModule
+                trainingLogs={trainingLogs}
+                setTrainingLogs={setTrainingLogs}
+                trainingTaxonomy={trainingTaxonomy}
+                incomingSharedFile={incomingSharedFile}
+                onConsumeSharedFile={() => setIncomingSharedFile(null)}
+              />
+            )}
 
-          {activeTab === 'mente' && (
-            <MindModule
-              nodes={obsidianGraph ? obsidianGraph.nodes : mindNodes}
-              setNodes={setMindNodes}
-              categories={
-                obsidianGraph ? obsidianGraph.categories : mindCategories
-              }
-              folders={obsidianGraph ? obsidianGraph.folders : []}
-              obsidianConnected={Boolean(obsidianMeta?.connected)}
-              obsidianConfig={obsidianConfig}
-              obsidianState={obsidianStateObj}
-              onSyncObsidian={handleSyncObsidianActive}
-              onSaveObsidianNote={handleSaveObsidianNote}
-              onCreateObsidianNote={handleCreateObsidianNote}
-              onDeleteObsidianNote={handleDeleteObsidianNote}
-              onSaveNodePosition={handleSaveObsidianNodePosition}
-              onOpenObsidianSettings={() => handleNavigate('ajustes', 'mente')}
-              archiveItems={cultureArchive}
-              setArchiveItems={setCultureArchive}
-              onSaveArchiveToObsidian={handleSaveArchiveToObsidian}
-            />
-          )}
+            {activeTab === 'mente' && (
+              <MindModule
+                nodes={obsidianGraph ? obsidianGraph.nodes : mindNodes}
+                setNodes={setMindNodes}
+                categories={
+                  obsidianGraph ? obsidianGraph.categories : mindCategories
+                }
+                folders={obsidianGraph ? obsidianGraph.folders : []}
+                obsidianConnected={Boolean(obsidianMeta?.connected)}
+                obsidianConfig={obsidianConfig}
+                obsidianState={obsidianStateObj}
+                onSyncObsidian={handleSyncObsidianActive}
+                onSaveObsidianNote={handleSaveObsidianNote}
+                onCreateObsidianNote={handleCreateObsidianNote}
+                onDeleteObsidianNote={handleDeleteObsidianNote}
+                onSaveNodePosition={handleSaveObsidianNodePosition}
+                onOpenObsidianSettings={() => handleNavigate('ajustes', 'mente')}
+                archiveItems={cultureArchive}
+                setArchiveItems={setCultureArchive}
+                onSaveArchiveToObsidian={handleSaveArchiveToObsidian}
+              />
+            )}
 
-          {activeTab === 'ajustes' && (
-            <SettingsModule
-              key={settingsSection}
-              initialSection={settingsSection}
-              finance={finance}
-              setFinance={setFinance}
-              financeCategories={financeCategories}
-              setFinanceCategories={setFinanceCategories}
-              paymentMethods={paymentMethods}
-              setPaymentMethods={setPaymentMethods}
-              trainingTaxonomy={trainingTaxonomy}
-              setTrainingTaxonomy={setTrainingTaxonomy}
-              trainingLogs={trainingLogs}
-              setTrainingLogs={setTrainingLogs}
-              mindCategories={mindCategories}
-              setMindCategories={setMindCategories}
-              obsidianConfig={obsidianConfig}
-              setObsidianConfig={setObsidianConfig}
-              obsidianState={obsidianStateObj}
-              onSyncObsidianGitHub={() => handleSyncObsidianGitHub(false)}
-              onPickLocalObsidianVault={handlePickLocalObsidianVault}
-              onDisconnectObsidian={handleDisconnectObsidian}
-              supabaseUser={supabaseUser}
-              supabaseSyncState={supabaseSyncStateObj}
-              onSyncSupabaseNow={() =>
-                runSupabaseSync({ direction: 'merge', silent: false })
-              }
-              onForcePushSupabase={() =>
-                runSupabaseSync({ direction: 'push', silent: false })
-              }
-              onForcePullSupabase={() =>
-                runSupabaseSync({ direction: 'pull', silent: false })
-              }
-              onSignOutSupabase={handleSignOutSupabase}
-              cloudSyncConfig={cloudSyncConfig}
-              setCloudSyncConfig={setCloudSyncConfig}
-              cloudSyncState={cloudSyncStateObj}
-              onConnectCloudSync={handleConnectCloudSync}
-              onSyncCloudNow={() => runCloudSync({ mode: 'auto', silent: false })}
-              onForcePushCloud={() => runCloudSync({ mode: 'push', silent: false })}
-              onForcePullCloud={() => runCloudSync({ mode: 'pull', silent: false })}
-              onDisconnectCloudSync={handleDisconnectCloudSync}
-              onPairCloudWithCode={handlePairCloudWithCode}
-              onExportFullBackup={handleExportFullBackup}
-              onRestoreFullBackup={handleRestoreFullBackup}
-              onResetAllData={handleResetAllData}
-            />
-          )}
+            {activeTab === 'ajustes' && (
+              <SettingsModule
+                key={settingsSection}
+                initialSection={settingsSection}
+                finance={finance}
+                setFinance={setFinance}
+                financeCategories={financeCategories}
+                setFinanceCategories={setFinanceCategories}
+                paymentMethods={paymentMethods}
+                setPaymentMethods={setPaymentMethods}
+                trainingTaxonomy={trainingTaxonomy}
+                setTrainingTaxonomy={setTrainingTaxonomy}
+                trainingLogs={trainingLogs}
+                setTrainingLogs={setTrainingLogs}
+                mindCategories={mindCategories}
+                setMindCategories={setMindCategories}
+                obsidianConfig={obsidianConfig}
+                setObsidianConfig={setObsidianConfig}
+                obsidianState={obsidianStateObj}
+                onSyncObsidianGitHub={() => handleSyncObsidianGitHub(false)}
+                onPickLocalObsidianVault={handlePickLocalObsidianVault}
+                onDisconnectObsidian={handleDisconnectObsidian}
+                supabaseUser={supabaseUser}
+                supabaseSyncState={supabaseSyncStateObj}
+                onSyncSupabaseNow={() =>
+                  runSupabaseSync({ direction: 'merge', silent: false })
+                }
+                onForcePushSupabase={() =>
+                  runSupabaseSync({ direction: 'push', silent: false })
+                }
+                onForcePullSupabase={() =>
+                  runSupabaseSync({ direction: 'pull', silent: false })
+                }
+                onSignOutSupabase={handleSignOutSupabase}
+                cloudSyncConfig={cloudSyncConfig}
+                setCloudSyncConfig={setCloudSyncConfig}
+                cloudSyncState={cloudSyncStateObj}
+                onConnectCloudSync={handleConnectCloudSync}
+                onSyncCloudNow={() => runCloudSync({ mode: 'auto', silent: false })}
+                onForcePushCloud={() => runCloudSync({ mode: 'push', silent: false })}
+                onForcePullCloud={() => runCloudSync({ mode: 'pull', silent: false })}
+                onDisconnectCloudSync={handleDisconnectCloudSync}
+                onPairCloudWithCode={handlePairCloudWithCode}
+                onExportFullBackup={handleExportFullBackup}
+                onRestoreFullBackup={handleRestoreFullBackup}
+                onResetAllData={handleResetAllData}
+              />
+            )}
+          </Suspense>
         </div>
       </main>
 
@@ -1903,21 +1925,25 @@ export default function App() {
       )}
 
       {/* Weekly Review ("Ritual de Domingo") Modal */}
-      <WeeklyReviewModal
-        isOpen={showWeeklyReview}
-        onClose={() => setShowWeeklyReview(false)}
-        workPulse={workPulse}
-        nowMs={nowMs}
-        finance={finance}
-        habits={habits}
-        trainingLogs={trainingLogs}
-        nightJournal={nightJournal}
-        obsidianConnected={Boolean(obsidianMeta?.connected)}
-        obsidianFolders={obsidianGraph ? obsidianGraph.folders : []}
-        onSaveToObsidian={handleSaveWeeklyReviewToObsidian}
-        weeklyReviews={weeklyReviews}
-        setWeeklyReviews={setWeeklyReviews}
-      />
+      {showWeeklyReview && (
+        <Suspense fallback={null}>
+          <WeeklyReviewModal
+            isOpen={showWeeklyReview}
+            onClose={() => setShowWeeklyReview(false)}
+            workPulse={workPulse}
+            nowMs={nowMs}
+            finance={finance}
+            habits={habits}
+            trainingLogs={trainingLogs}
+            nightJournal={nightJournal}
+            obsidianConnected={Boolean(obsidianMeta?.connected)}
+            obsidianFolders={obsidianGraph ? obsidianGraph.folders : []}
+            onSaveToObsidian={handleSaveWeeklyReviewToObsidian}
+            weeklyReviews={weeklyReviews}
+            setWeeklyReviews={setWeeklyReviews}
+          />
+        </Suspense>
+      )}
 
       {/* Voice Copilot Floating Button & Sheet */}
       <VoiceCopilot

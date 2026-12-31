@@ -42,7 +42,7 @@ import {
   saveLocalFinnhubKey,
 } from '../utils/marketEngine.js';
 import { supportsLocalFolderSync } from '../utils/obsidianSync.js';
-import { WALLET_OPTIONS } from '../utils/walletParser.js';
+import { WALLET_OPTIONS } from '../utils/paymentMethods.js';
 import PaymentMethodsEditor from './PaymentMethodsEditor.jsx';
 import CloudSyncCard from './CloudSyncCard.jsx';
 import SupabaseSyncCard from './SupabaseSyncCard.jsx';
