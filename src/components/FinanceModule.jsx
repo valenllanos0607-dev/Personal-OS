@@ -222,6 +222,21 @@ export default function FinanceModule({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [walletFilter, setWalletFilter] = useState('all');
   const [flowFilter, setFlowFilter] = useState('all'); // 'all' | 'expense' | 'income'
+  const [subWalletFilter, setSubWalletFilter] = useState('all');
+
+  // Unified payment methods list combining configured methods + any wallet used in Movimientos
+  const unifiedPaymentMethods = useMemo(() => {
+    const base = [...activePaymentMethods];
+    const seen = new Set(base.map((m) => m.id));
+    for (const tx of finance.transactions || []) {
+      const wid = tx?.wallet;
+      if (wid && !seen.has(wid)) {
+        seen.add(wid);
+        base.push(getWalletMeta(wid, activePaymentMethods));
+      }
+    }
+    return base;
+  }, [activePaymentMethods, finance.transactions]);
 
   const usdReference = finance.usdReference || 'mep';
 
@@ -737,6 +752,35 @@ export default function FinanceModule({
       card: '',
     });
     setShowSubForm(false);
+  };
+
+  const handleQuickAssignSubPayment = (subId, nextPaymentMethodId) => {
+    const method = getWalletMeta(nextPaymentMethodId, unifiedPaymentMethods);
+    const firstCard = method?.cards?.[0]
+      ? formatAssignedCardLabel(method.cards[0])
+      : '';
+    setFinance((prev) => ({
+      ...prev,
+      subscriptions: prev.subscriptions.map((s) =>
+        s.id === subId
+          ? {
+              ...s,
+              paymentMethodId: nextPaymentMethodId,
+              account: method?.detail || '',
+              card: firstCard,
+            }
+          : s
+      ),
+    }));
+  };
+
+  const handleQuickAssignSubCard = (subId, nextCard) => {
+    setFinance((prev) => ({
+      ...prev,
+      subscriptions: prev.subscriptions.map((s) =>
+        s.id === subId ? { ...s, card: nextCard } : s
+      ),
+    }));
   };
 
   const startEditSub = (sub) => {
@@ -1642,14 +1686,34 @@ export default function FinanceModule({
       )}
 
       {/* Sub-tab 3: Suscripciones */}
-      {subTab === 'suscripciones' && (
+      {subTab === 'suscripciones' && (() => {
+        const filteredSubs =
+          subWalletFilter === 'all'
+            ? finance.subscriptions
+            : finance.subscriptions.filter(
+                (s) => (s.paymentMethodId || '') === subWalletFilter
+              );
+        const filteredSubsARS = filteredSubs
+          .filter((s) => s.active !== false)
+          .reduce((sum, s) => sum + toARS(s.amount, s.currency), 0);
+
+        return (
         <div className="space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-zinc-400">
-              Total mensual recurrente:{' '}
+              {subWalletFilter === 'all'
+                ? 'Total mensual recurrente:'
+                : `Total en ${
+                    getWalletMeta(subWalletFilter, unifiedPaymentMethods).label
+                  }:`}{' '}
               <span className="mono-num text-zinc-100 font-medium">
-                {formatARS(totalSubsARS)}
+                {formatARS(filteredSubsARS)}
               </span>
+              {subWalletFilter !== 'all' && (
+                <span className="mono-num text-zinc-500 ml-1.5">
+                  (de {formatARS(totalSubsARS)})
+                </span>
+              )}
             </p>
             <div className="flex items-center gap-2">
               {setPaymentMethods && (
@@ -1659,7 +1723,7 @@ export default function FinanceModule({
                   className="flex items-center gap-1.5 rounded-xl border border-[#24242A] bg-[#0C0C0E] px-3 py-1.5 text-xs text-zinc-400 hover:bg-[#141418] hover:text-zinc-200 cursor-pointer"
                 >
                   <Pencil className="h-3 w-3" />
-                  <span>Métodos</span>
+                  <span>Medios de pago</span>
                 </button>
               )}
               <button
@@ -1672,6 +1736,44 @@ export default function FinanceModule({
               </button>
             </div>
           </div>
+
+          {/* Filter pills by Movimientos payment methods */}
+          {unifiedPaymentMethods.length > 0 && finance.subscriptions.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => setSubWalletFilter('all')}
+                className={`shrink-0 rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer ${
+                  subWalletFilter === 'all'
+                    ? 'border-white/25 bg-white text-black font-medium'
+                    : 'border-[#1E1E26] bg-[#0A0A0D] text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Todos ({finance.subscriptions.length})
+              </button>
+              {unifiedPaymentMethods.map((m) => {
+                const count = finance.subscriptions.filter(
+                  (s) => s.paymentMethodId === m.id
+                ).length;
+                if (count === 0) return null;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setSubWalletFilter(m.id)}
+                    className={`shrink-0 rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer ${
+                      subWalletFilter === m.id
+                        ? `${m.badgeClass} font-medium`
+                        : 'border-[#1E1E26] bg-[#0A0A0D] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {m.label}{' '}
+                    <span className="mono-num opacity-75">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {showSubForm && (
             <form
@@ -1726,43 +1828,42 @@ export default function FinanceModule({
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                <select
-                  value={subForm.paymentMethodId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    const m = getWalletMeta(nextId, activePaymentMethods);
-                    const firstCard = m?.cards?.[0]
-                      ? formatAssignedCardLabel(m.cards[0])
-                      : '';
-                    setSubForm((p) => ({
-                      ...p,
-                      paymentMethodId: nextId,
-                      card: firstCard,
-                    }));
-                  }}
-                  aria-label="Método de pago de la suscripción"
-                  className="sm:col-span-4 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-xs text-zinc-200 outline-none focus:border-zinc-500"
-                >
-                  {activePaymentMethods.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      Método: {m.label}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  placeholder="Cuenta (ej. Galicia ARS, MP personal, Brubank)"
-                  value={subForm.account}
-                  onChange={(e) =>
-                    setSubForm((p) => ({ ...p, account: e.target.value }))
-                  }
-                  className="sm:col-span-3 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-                />
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 items-end">
+                <div className="sm:col-span-5">
+                  <label className="block text-[10px] text-zinc-500 mb-1">
+                    Billetera / Medio de pago (de Movimientos)
+                  </label>
+                  <select
+                    value={subForm.paymentMethodId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const m = getWalletMeta(nextId, unifiedPaymentMethods);
+                      const firstCard = m?.cards?.[0]
+                        ? formatAssignedCardLabel(m.cards[0])
+                        : '';
+                      setSubForm((p) => ({
+                        ...p,
+                        paymentMethodId: nextId,
+                        account: m?.detail || '',
+                        card: firstCard,
+                      }));
+                    }}
+                    aria-label="Medio de pago de la suscripción"
+                    className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-zinc-200 outline-none focus:border-zinc-500"
+                  >
+                    {unifiedPaymentMethods.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                        {m.detail ? ` · ${m.detail}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 {(() => {
                   const selMethod = getWalletMeta(
                     subForm.paymentMethodId,
-                    activePaymentMethods
+                    unifiedPaymentMethods
                   );
                   const assignedCards = selMethod?.cards || [];
                   if (assignedCards.length > 0) {
@@ -1772,35 +1873,47 @@ export default function FinanceModule({
                     const isKnown =
                       subForm.card === '' || cardOptions.includes(subForm.card);
                     return (
-                      <select
-                        value={isKnown ? subForm.card : '__custom__'}
-                        onChange={(e) => {
-                          if (e.target.value === '__custom__') return;
-                          setSubForm((p) => ({ ...p, card: e.target.value }));
-                        }}
-                        className="sm:col-span-3 rounded-xl border border-[#222228] bg-[#060608] px-2.5 py-2 text-xs text-zinc-200 outline-none focus:border-zinc-500"
-                      >
-                        <option value="">Sin tarjeta (débito en cuenta)</option>
-                        {cardOptions.map((lbl) => (
-                          <option key={lbl} value={lbl}>
-                            {lbl}
+                      <div className="sm:col-span-5">
+                        <label className="block text-[10px] text-zinc-500 mb-1">
+                          Tarjeta asignada a {selMethod.label}
+                        </label>
+                        <select
+                          value={isKnown ? subForm.card : ''}
+                          onChange={(e) =>
+                            setSubForm((p) => ({ ...p, card: e.target.value }))
+                          }
+                          className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-zinc-200 outline-none focus:border-zinc-500"
+                        >
+                          <option value="">
+                            Saldo en cuenta / Transferencia
                           </option>
-                        ))}
-                      </select>
+                          {cardOptions.map((lbl) => (
+                            <option key={lbl} value={lbl}>
+                              {lbl}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     );
                   }
                   return (
-                    <input
-                      type="text"
-                      placeholder="Tarjeta (ej. Visa •4521, Débito MP)"
-                      value={subForm.card}
-                      onChange={(e) =>
-                        setSubForm((p) => ({ ...p, card: e.target.value }))
-                      }
-                      className="sm:col-span-3 rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
-                    />
+                    <div className="sm:col-span-5">
+                      <label className="block text-[10px] text-zinc-500 mb-1">
+                        Detalle / Tarjeta (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ej. Visa •4521, Débito en cuenta"
+                        value={subForm.card}
+                        onChange={(e) =>
+                          setSubForm((p) => ({ ...p, card: e.target.value }))
+                        }
+                        className="w-full rounded-xl border border-[#222228] bg-[#060608] px-3 py-2 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                      />
+                    </div>
                   );
                 })()}
+
                 <button
                   type="submit"
                   className="sm:col-span-2 rounded-xl bg-white px-3 py-2 text-xs font-medium text-black hover:opacity-90 cursor-pointer"
@@ -1812,11 +1925,15 @@ export default function FinanceModule({
           )}
 
           <div className="surface-card divide-y divide-[#16161A] overflow-hidden">
-            {finance.subscriptions.map((sub) => {
+            {filteredSubs.map((sub) => {
               const active = sub.active !== false;
               const pmMeta = sub.paymentMethodId
-                ? getWalletMeta(sub.paymentMethodId, activePaymentMethods)
+                ? getWalletMeta(sub.paymentMethodId, unifiedPaymentMethods)
                 : null;
+              const assignedCards = pmMeta?.cards || [];
+              const assignedCardLabels = assignedCards.map((c) =>
+                formatAssignedCardLabel(c)
+              );
               const isEditing = editingSubId === sub.id && editingSubDraft;
 
               return (
@@ -1837,23 +1954,81 @@ export default function FinanceModule({
                               {sub.billingDay}
                             </span>
                           </span>
-                          {pmMeta && (
-                            <span
-                              className={`rounded-md border px-1.5 py-0.5 text-[10px] ${pmMeta.badgeClass}`}
+
+                          {/* Quick inline payment method picker (same methods as Movimientos) */}
+                          <select
+                            aria-label={`Medio de pago para ${sub.name}`}
+                            value={sub.paymentMethodId || ''}
+                            onChange={(e) => {
+                              if (!e.target.value) return;
+                              handleQuickAssignSubPayment(sub.id, e.target.value);
+                            }}
+                            className={`rounded-md border px-1.5 py-0.5 text-[10px] outline-none cursor-pointer transition-colors ${
+                              pmMeta
+                                ? `${pmMeta.badgeClass} bg-[#0C0C0E]`
+                                : 'border-dashed border-[#2C2C36] bg-[#0C0C0E] text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+                            }`}
+                          >
+                            {!sub.paymentMethodId && (
+                              <option value="" className="bg-[#0C0C0E] text-zinc-400">
+                                + Medio de pago
+                              </option>
+                            )}
+                            {unifiedPaymentMethods.map((m) => (
+                              <option
+                                key={m.id}
+                                value={m.id}
+                                className="bg-[#0C0C0E] text-zinc-200"
+                              >
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          {/* Quick inline card picker when chosen method has assigned cards */}
+                          {assignedCardLabels.length > 0 ? (
+                            <select
+                              aria-label={`Tarjeta para ${sub.name}`}
+                              value={
+                                assignedCardLabels.includes(sub.card)
+                                  ? sub.card
+                                  : ''
+                              }
+                              onChange={(e) =>
+                                handleQuickAssignSubCard(sub.id, e.target.value)
+                              }
+                              className="rounded-md border border-[#24242C] bg-[#101014] px-1.5 py-0.5 text-[10px] text-zinc-300 outline-none cursor-pointer hover:border-zinc-500"
                             >
-                              {pmMeta.short}
-                            </span>
+                              <option
+                                value=""
+                                className="bg-[#0C0C0E] text-zinc-400"
+                              >
+                                En cuenta
+                              </option>
+                              {assignedCardLabels.map((lbl) => (
+                                <option
+                                  key={lbl}
+                                  value={lbl}
+                                  className="bg-[#0C0C0E] text-zinc-200"
+                                >
+                                  {lbl}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            sub.card && (
+                              <span className="rounded-md border border-[#24242C] bg-[#121216] px-1.5 py-0.5 text-[10px] text-zinc-300">
+                                {sub.card}
+                              </span>
+                            )
                           )}
-                          {sub.account && (
-                            <span className="rounded-md border border-[#24242C] bg-[#121216] px-1.5 py-0.5 text-[10px] text-zinc-300">
-                              Cuenta: {sub.account}
-                            </span>
-                          )}
-                          {sub.card && (
-                            <span className="rounded-md border border-[#24242C] bg-[#121216] px-1.5 py-0.5 text-[10px] text-zinc-300">
-                              Tarjeta: {sub.card}
-                            </span>
-                          )}
+
+                          {sub.account &&
+                            sub.account !== pmMeta?.detail && (
+                              <span className="rounded-md border border-[#24242C] bg-[#121216] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                                {sub.account}
+                              </span>
+                            )}
                         </div>
                       </div>
                     </div>
@@ -1891,7 +2066,7 @@ export default function FinanceModule({
                         }
                         className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800/70 hover:text-zinc-200 cursor-pointer"
                         aria-label="Editar suscripción"
-                        title="Editar método, cuenta, tarjeta o monto"
+                        title="Editar método, tarjeta o monto"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
@@ -1969,44 +2144,34 @@ export default function FinanceModule({
                           value={editingSubDraft.paymentMethodId}
                           onChange={(e) => {
                             const nextId = e.target.value;
-                            const m = getWalletMeta(nextId, activePaymentMethods);
+                            const m = getWalletMeta(nextId, unifiedPaymentMethods);
                             const firstCard = m?.cards?.[0]
                               ? formatAssignedCardLabel(m.cards[0])
                               : '';
                             setEditingSubDraft((p) => ({
                               ...p,
                               paymentMethodId: nextId,
+                              account: m?.detail || '',
                               card: firstCard,
                             }));
                           }}
-                          className="sm:col-span-4 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
+                          className="sm:col-span-5 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
                         >
-                          {activePaymentMethods.map((m) => (
+                          {unifiedPaymentMethods.map((m) => (
                             <option key={m.id} value={m.id}>
-                              Método: {m.label}
+                              {m.label}
+                              {m.detail ? ` · ${m.detail}` : ''}
                             </option>
                           ))}
                         </select>
-                        <input
-                          type="text"
-                          value={editingSubDraft.account}
-                          onChange={(e) =>
-                            setEditingSubDraft((p) => ({
-                              ...p,
-                              account: e.target.value,
-                            }))
-                          }
-                          placeholder="Cuenta (ej. Galicia ARS, MP)"
-                          className="sm:col-span-3 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
-                        />
                         {(() => {
                           const editMethod = getWalletMeta(
                             editingSubDraft.paymentMethodId,
-                            activePaymentMethods
+                            unifiedPaymentMethods
                           );
-                          const assignedCards = editMethod?.cards || [];
-                          if (assignedCards.length > 0) {
-                            const cardOptions = assignedCards.map((c) =>
+                          const editCards = editMethod?.cards || [];
+                          if (editCards.length > 0) {
+                            const cardOptions = editCards.map((c) =>
                               formatAssignedCardLabel(c)
                             );
                             return (
@@ -2022,10 +2187,10 @@ export default function FinanceModule({
                                     card: e.target.value,
                                   }))
                                 }
-                                className="sm:col-span-3 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2 py-1.5 text-xs text-zinc-200 outline-none"
+                                className="sm:col-span-5 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2 py-1.5 text-xs text-zinc-200 outline-none"
                               >
                                 <option value="">
-                                  Sin tarjeta (en cuenta)
+                                  Saldo en cuenta / Transferencia
                                 </option>
                                 {cardOptions.map((lbl) => (
                                   <option key={lbl} value={lbl}>
@@ -2045,8 +2210,8 @@ export default function FinanceModule({
                                   card: e.target.value,
                                 }))
                               }
-                              placeholder="Tarjeta (ej. Visa •4521)"
-                              className="sm:col-span-3 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
+                              placeholder="Detalle / Tarjeta (ej. Visa •4521)"
+                              className="sm:col-span-5 rounded-lg border border-[#24242E] bg-[#0E0E12] px-2.5 py-1.5 text-base sm:text-xs text-white placeholder:text-zinc-600 outline-none"
                             />
                           );
                         })()}
@@ -2077,7 +2242,8 @@ export default function FinanceModule({
             })}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Sub-tab 4: Real-time Balanz Portfolio Tracker */}
       {subTab === 'ahorros' && (
