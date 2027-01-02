@@ -5,6 +5,7 @@ import VoiceCopilot from './components/VoiceCopilot.jsx';
 
 const FinanceModule = lazy(() => import('./components/FinanceModule.jsx'));
 const FocusModule = lazy(() => import('./components/FocusModule.jsx'));
+const CalendarModule = lazy(() => import('./components/CalendarModule.jsx'));
 const TrainingModule = lazy(() => import('./components/TrainingModule.jsx'));
 const MindModule = lazy(() => import('./components/MindModule.jsx'));
 const SettingsModule = lazy(() => import('./components/SettingsModule.jsx'));
@@ -73,6 +74,7 @@ const VALID_TABS = new Set([
   'home',
   'finanzas',
   'foco',
+  'calendario',
   'entreno',
   'mente',
   'ajustes',
@@ -231,6 +233,16 @@ export default function App() {
   const [marketQuotes, setMarketQuotes] = useLocalStorage(
     'pos_market_quotes_v1',
     createEmptyQuoteCache
+  );
+  const [calendarConfig, setCalendarConfig] = useLocalStorage(
+    'pos_calendar_config_v1',
+    () => ({
+      googleCalendarInput: '',
+      embedMode: 'MONTH',
+      darkEmbed: true,
+      showExams: true,
+      showFinance: true,
+    })
   );
   const [obsidianMeta, setObsidianMeta] = useLocalStorage(
     'pos_obsidian_meta_v1',
@@ -1146,6 +1158,7 @@ export default function App() {
     pos_mind_categories_v1: mindCategories,
     pos_obsidian_positions_v1: obsidianNodePositions,
     pos_market_quotes_v1: marketQuotes,
+    pos_calendar_config_v1: calendarConfig,
   };
 
   const storeSettersByKey = {
@@ -1168,6 +1181,7 @@ export default function App() {
     pos_mind_categories_v1: setMindCategories,
     pos_obsidian_positions_v1: setObsidianNodePositions,
     pos_market_quotes_v1: setMarketQuotes,
+    pos_calendar_config_v1: setCalendarConfig,
   };
 
   const applySupabaseRowsLocally = (toApplyLocally) => {
@@ -1829,6 +1843,17 @@ export default function App() {
                 workPulse={workPulse}
                 nowMs={nowMs}
                 onStartStudyExam={handleStartStudyExam}
+              />
+            )}
+
+            {activeTab === 'calendario' && (
+              <CalendarModule
+                radarEvents={radarEvents}
+                setRadarEvents={setRadarEvents}
+                exams={exams}
+                finance={finance}
+                calendarConfig={calendarConfig}
+                setCalendarConfig={setCalendarConfig}
               />
             )}
 

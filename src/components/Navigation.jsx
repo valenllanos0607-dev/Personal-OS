@@ -1,6 +1,7 @@
 import {
   Activity,
   Brain,
+  CalendarDays,
   Cloud,
   CloudOff,
   LayoutGrid,
@@ -18,9 +19,14 @@ export const NAV_ITEMS = [
   { id: 'home', label: 'Home', icon: LayoutGrid },
   { id: 'finanzas', label: 'Finanzas', icon: Wallet },
   { id: 'foco', label: 'Foco', icon: Target },
+  { id: 'calendario', label: 'Calendario', icon: CalendarDays },
   { id: 'entreno', label: 'Entreno', icon: Activity },
   { id: 'mente', label: 'Mente', icon: Brain },
 ];
+
+const MOBILE_BOTTOM_NAV_ITEMS = NAV_ITEMS.filter(
+  (item) => item.id !== 'calendario'
+);
 
 function formatElapsedShort(seconds) {
   const h = Math.floor(seconds / 3600);
@@ -58,6 +64,7 @@ export default function Navigation({
   onCloudSyncClick,
 }) {
   const isSettingsActive = activeTab === 'ajustes';
+  const isCalendarActive = activeTab === 'calendario';
   const pulseBadge = activePulseState
     ? PULSE_BADGE_STYLES[activePulseState] || PULSE_BADGE_STYLES.trabajo
     : null;
@@ -341,6 +348,21 @@ export default function Navigation({
           <button
             type="button"
             onClick={() =>
+              onSelectTab(isCalendarActive ? 'home' : 'calendario')
+            }
+            aria-label="Abrir calendario"
+            title="Calendario (Google / Notion)"
+            className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
+              isCalendarActive
+                ? 'border-white/40 bg-white text-black'
+                : 'border-[#1E1E24] bg-[#0C0C0E] text-zinc-300'
+            }`}
+          >
+            <CalendarDays className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
               onSelectTab(isSettingsActive ? 'home' : 'ajustes')
             }
             aria-label="Abrir ajustes"
@@ -362,7 +384,7 @@ export default function Navigation({
         className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#1C1C20] bg-[#08080A]/92 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
       >
         <div className="grid grid-cols-5 h-16 px-1">
-          {NAV_ITEMS.map((item) => {
+          {MOBILE_BOTTOM_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
