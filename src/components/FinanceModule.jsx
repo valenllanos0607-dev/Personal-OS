@@ -33,9 +33,11 @@ const WalletImportModal = lazy(() => import('./WalletImportModal.jsx'));
 import {
   DOLAR_REFERENCE_OPTIONS,
   fetchLiveDolarRates,
+  fetchWalletDollarRates,
   formatTimeHHMM,
   readCryptoCache,
   readDolarCache,
+  readWalletDolarCache,
 } from '../utils/marketData.js';
 import {
   SMART_POLL_INTERVAL_MS,
@@ -148,11 +150,17 @@ export default function FinanceModule({
       : WALLET_OPTIONS;
   const defaultWalletId = activePaymentMethods[0]?.id || 'mp';
 
-  // Live 24/7 DolarAPI state (cached in localStorage for offline fallback)
+  // Live 24/7 DolarAPI + Virtual Wallets (ComparaDólar) state
   const [dolarCache, setDolarCache] = useState(() => readDolarCache());
+  const [walletDolarCache, setWalletDolarCache] = useState(() =>
+    readWalletDolarCache()
+  );
   const [loadingDolar, setLoadingDolar] = useState(false);
   const [dolarError, setDolarError] = useState('');
+  const [walletDolarError, setWalletDolarError] = useState('');
   const [showDolarPanel, setShowDolarPanel] = useState(false);
+  const [showAllWalletDollars, setShowAllWalletDollars] = useState(false);
+  const [walletDollarSearch, setWalletDollarSearch] = useState('');
   const [editingRate, setEditingRate] = useState(false);
   const [rateDraft, setRateDraft] = useState(String(finance.usdRate));
 
@@ -254,26 +262,59 @@ export default function FinanceModule({
     }
   }, [incomingSharedText, incomingSharedImage]);
 
-  // Fetch live DolarAPI rates on mount & on manual refresh
-  const handleRefreshDolar = async () => {
+  // Fetch live DolarAPI + Virtual Wallets rates on mount & on manual refresh
+  const handleRefreshDolar = async (force = false) => {
     setLoadingDolar(true);
     setDolarError('');
+    setWalletDolarError('');
     try {
-      const payload = await fetchLiveDolarRates();
-      setDolarCache(payload);
-      if (usdReference !== 'manual' && payload.rates?.[usdReference]?.venta) {
-        const nextVenta = Math.round(payload.rates[usdReference].venta);
-        setFinance((prev) => ({ ...prev, usdRate: nextVenta }));
+      const [dolarRes, walletRes] = await Promise.allSettled([
+        fetchLiveDolarRates(),
+        fetchWalletDollarRates({ force }),
+      ]);
+
+      if (dolarRes.status === 'fulfilled' && dolarRes.value) {
+        const payload = dolarRes.value;
+        setDolarCache(payload);
+        if (
+          usdReference !== 'manual' &&
+          !usdReference.startsWith('wallet:') &&
+          payload.rates?.[usdReference]?.venta
+        ) {
+          const nextVenta = Math.round(payload.rates[usdReference].venta);
+          setFinance((prev) => ({ ...prev, usdRate: nextVenta }));
+        }
+      } else {
+        setDolarError(
+          'Sin conexión a DolarAPI · usando última cotización guardada'
+        );
       }
-    } catch {
-      setDolarError('Sin conexión a DolarAPI · usando última cotización guardada');
+
+      if (walletRes.status === 'fulfilled' && walletRes.value) {
+        const wPayload = walletRes.value;
+        setWalletDolarCache(wPayload);
+        if (usdReference.startsWith('wallet:')) {
+          const slug = usdReference.slice('wallet:'.length);
+          const match = (wPayload.items || []).find((i) => i.slug === slug);
+          if (match?.venta) {
+            setFinance((prev) => ({
+              ...prev,
+              usdRate: Math.round(match.venta),
+            }));
+          }
+        }
+      } else {
+        setWalletDolarError(
+          'Sin conexión a cotizaciones de billeteras · usando último caché'
+        );
+      }
     } finally {
       setLoadingDolar(false);
     }
   };
 
   useEffect(() => {
-    handleRefreshDolar();
+    handleRefreshDolar(false);
   }, []);
 
   const handleSelectUsdReference = (refId) => {
@@ -281,6 +322,18 @@ export default function FinanceModule({
       setFinance((prev) => ({ ...prev, usdReference: 'manual' }));
       setRateDraft(String(finance.usdRate));
       setEditingRate(true);
+      return;
+    }
+    if (refId.startsWith('wallet:')) {
+      const slug = refId.slice('wallet:'.length);
+      const match = (walletDolarCache?.items || []).find(
+        (i) => i.slug === slug
+      );
+      setFinance((prev) => ({
+        ...prev,
+        usdReference: refId,
+        usdRate: match?.venta ? Math.round(match.venta) : prev.usdRate,
+      }));
       return;
     }
     const liveVenta = dolarCache?.rates?.[refId]?.venta;
@@ -292,11 +345,18 @@ export default function FinanceModule({
   };
 
   const effectiveUsdRate = useMemo(() => {
+    if (usdReference.startsWith('wallet:')) {
+      const slug = usdReference.slice('wallet:'.length);
+      const match = (walletDolarCache?.items || []).find(
+        (i) => i.slug === slug
+      );
+      if (match?.venta) return Number(match.venta);
+    }
     if (usdReference !== 'manual' && dolarCache?.rates?.[usdReference]?.venta) {
       return Number(dolarCache.rates[usdReference].venta);
     }
     return Number(finance.usdRate) || 1;
-  }, [usdReference, dolarCache, finance.usdRate]);
+  }, [usdReference, dolarCache, walletDolarCache, finance.usdRate]);
 
   const effectiveCclRate = useMemo(() => {
     if (dolarCache?.rates?.ccl?.venta) {
@@ -852,9 +912,46 @@ export default function FinanceModule({
     .filter((s) => s.active !== false)
     .reduce((sum, s) => sum + toARS(s.amount, s.currency), 0);
 
-  const activeRefMeta =
-    DOLAR_REFERENCE_OPTIONS.find((o) => o.id === usdReference) ||
-    DOLAR_REFERENCE_OPTIONS[0];
+  const activeRefMeta = useMemo(() => {
+    if (usdReference.startsWith('wallet:')) {
+      const slug = usdReference.slice('wallet:'.length);
+      const match = (walletDolarCache?.items || []).find(
+        (i) => i.slug === slug
+      );
+      return {
+        id: usdReference,
+        label: match?.name || slug,
+        short: match?.name || slug,
+      };
+    }
+    return (
+      DOLAR_REFERENCE_OPTIONS.find((o) => o.id === usdReference) ||
+      DOLAR_REFERENCE_OPTIONS[0]
+    );
+  }, [usdReference, walletDolarCache]);
+
+  const displayedWalletDollars = useMemo(() => {
+    const all = walletDolarCache?.items || [];
+    const q = walletDollarSearch.trim().toLowerCase();
+    if (q) {
+      return all.filter(
+        (item) =>
+          item.name.toLowerCase().includes(q) ||
+          item.slug.includes(q) ||
+          item.usdType.toLowerCase().includes(q)
+      );
+    }
+    if (showAllWalletDollars) return all;
+    const featured = all.filter((i) => i.featured);
+    return featured.length > 0 ? featured.slice(0, 8) : all.slice(0, 8);
+  }, [walletDolarCache, showAllWalletDollars, walletDollarSearch]);
+
+  const cheapestWalletVenta = useMemo(() => {
+    const ventas = displayedWalletDollars
+      .map((i) => i.venta)
+      .filter((v) => v > 0);
+    return ventas.length > 0 ? Math.min(...ventas) : null;
+  }, [displayedWalletDollars]);
 
   return (
     <div className="space-y-5">
@@ -909,7 +1006,7 @@ export default function FinanceModule({
               </button>
               <button
                 type="button"
-                onClick={handleRefreshDolar}
+                onClick={() => handleRefreshDolar(true)}
                 disabled={loadingDolar}
                 aria-label="Refrescar cotizaciones del dólar"
                 className="border-l border-[#1C1C20] px-2.5 py-2 text-zinc-500 hover:text-zinc-200 disabled:opacity-40 cursor-pointer"
@@ -980,7 +1077,7 @@ export default function FinanceModule({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {DOLAR_REFERENCE_OPTIONS.filter((o) => o.id !== 'manual').map((opt) => {
               const rateObj = dolarCache?.rates?.[opt.id];
               const isSelected = usdReference === opt.id;
@@ -1017,6 +1114,117 @@ export default function FinanceModule({
           {dolarError && (
             <p className="text-[11px] text-amber-400">{dolarError}</p>
           )}
+
+          {/* Virtual Wallets Dollar Strip (Global 66, Cocos, Ualá, Brubank, Astropay, Fiwind...) */}
+          <div className="pt-3 border-t border-[#1A1A22] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-medium text-zinc-200">
+                  Dólar en billeteras virtuales
+                </p>
+                <p className="text-[11px] text-zinc-500">
+                  Global 66, Cocos y más · tocá cualquiera para usarla como
+                  referencia
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={walletDollarSearch}
+                  onChange={(e) => setWalletDollarSearch(e.target.value)}
+                  placeholder="Buscar billetera..."
+                  className="w-36 sm:w-44 rounded-lg border border-[#22222A] bg-[#08080A] px-2.5 py-1 text-base sm:text-[11px] text-white placeholder:text-zinc-600 outline-none focus:border-zinc-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAllWalletDollars((v) => !v)}
+                  className="rounded-lg border border-[#24242C] bg-[#121216] px-2.5 py-1 text-[11px] text-zinc-300 hover:border-zinc-500 hover:text-white cursor-pointer"
+                >
+                  {showAllWalletDollars
+                    ? 'Destacadas'
+                    : `Ver todas (${walletDolarCache?.items?.length || 0})`}
+                </button>
+              </div>
+            </div>
+
+            {displayedWalletDollars.length > 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {displayedWalletDollars.map((item) => {
+                  const refKey = `wallet:${item.slug}`;
+                  const isSelected = usdReference === refKey;
+                  const isCheapest =
+                    cheapestWalletVenta !== null &&
+                    Math.abs(item.venta - cheapestWalletVenta) < 0.01 &&
+                    displayedWalletDollars.length > 1;
+                  const varPos = item.pctVariation > 0.005;
+                  const varNeg = item.pctVariation < -0.005;
+
+                  return (
+                    <button
+                      key={item.slug}
+                      type="button"
+                      onClick={() => handleSelectUsdReference(refKey)}
+                      className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                        isSelected
+                          ? 'border-emerald-500/40 bg-emerald-500/10'
+                          : 'border-[#1E1E24] bg-[#08080A] hover:border-[#2E2E38]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-medium text-zinc-100 truncate">
+                          {item.name}
+                        </span>
+                        <span className="rounded border border-[#252530] bg-[#121218] px-1.5 py-0.5 text-[9px] text-zinc-400 shrink-0">
+                          {item.usdType}
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex items-baseline justify-between gap-1">
+                        <span className="mono-num text-sm font-semibold text-white">
+                          {formatARS(item.venta, { showDecimals: false })}
+                        </span>
+                        {item.pctVariation !== 0 && (
+                          <span
+                            className={`mono-num text-[10px] ${
+                              varPos
+                                ? 'text-rose-400/90'
+                                : varNeg
+                                ? 'text-emerald-400/90'
+                                : 'text-zinc-500'
+                            }`}
+                          >
+                            {varPos ? '+' : ''}
+                            {item.pctVariation.toFixed(2).replace('.', ',')}%
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px] text-zinc-500">
+                        <span className="mono-num">
+                          Compra: {formatARS(item.compra, { showDecimals: false })}
+                        </span>
+                        {isCheapest && (
+                          <span className="rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-300">
+                            Menor
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-500 py-2">
+                {loadingDolar
+                  ? 'Cargando cotizaciones de billeteras virtuales...'
+                  : 'No se encontraron billeteras con ese filtro.'}
+              </p>
+            )}
+
+            {walletDolarError && (
+              <p className="text-[11px] text-amber-400">{walletDolarError}</p>
+            )}
+          </div>
         </section>
       )}
 

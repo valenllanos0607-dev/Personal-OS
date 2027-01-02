@@ -1,6 +1,25 @@
 const DOLAR_CACHE_KEY = 'pos_dolar_cache_v1';
+const WALLET_DOLAR_CACHE_KEY = 'pos_wallet_dolar_cache_v1';
+const WALLET_DOLAR_TTL_MS = 2 * 60 * 1000;
 const CRYPTO_CACHE_KEY = 'pos_crypto_cache_v1';
 const CRYPTO_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min cache to respect CoinGecko rate limits
+
+export const FEATURED_WALLET_SLUGS = [
+  'global66',
+  'cocos',
+  'cocos-bank',
+  'uala',
+  'uala-mep',
+  'brubank-ultra',
+  'astropay',
+  'fiwind-cripto',
+  'takenos',
+  'wallbit',
+  'ripio',
+  'letsbit',
+  'vitawallet',
+  'reba',
+];
 
 export const DOLAR_REFERENCE_OPTIONS = [
   { id: 'mep', apiCasa: 'bolsa', label: 'Dólar MEP', short: 'MEP' },
@@ -82,6 +101,94 @@ export async function fetchLiveDolarRates() {
   }
 
   return payload;
+}
+
+export function readWalletDolarCache() {
+  try {
+    const raw = window.localStorage.getItem(WALLET_DOLAR_CACHE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches live USD buy/sell rates across Argentine virtual wallets & digital banks
+ * (Global 66, Cocos, Ualá, Brubank, Astropay, Fiwind, Takenos, Wallbit, etc.)
+ * via ComparaDólar public JSON API (CORS-enabled, no API key required).
+ */
+export async function fetchWalletDollarRates({ force = false } = {}) {
+  const cached = readWalletDolarCache();
+  if (
+    !force &&
+    cached?.fetchedAt &&
+    Array.isArray(cached.items) &&
+    cached.items.length > 0 &&
+    Date.now() - new Date(cached.fetchedAt).getTime() < WALLET_DOLAR_TTL_MS
+  ) {
+    return { ...cached, fromCache: true };
+  }
+
+  const response = await fetch('https://api.comparadolar.ar/usd', {
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    throw new Error(`ComparaDólar HTTP ${response.status}`);
+  }
+  const list = await response.json();
+  if (!Array.isArray(list)) {
+    throw new Error('Respuesta inesperada de ComparaDólar');
+  }
+
+  const items = list
+    .filter(
+      (item) =>
+        item &&
+        !item.stale &&
+        (Number(item.ask) > 0 || Number(item.bid) > 0)
+    )
+    .map((item) => {
+      const slug = String(item.slug || item.name || '').toLowerCase().trim();
+      const ask = Number(item.ask) || Number(item.bid) || 0;
+      const bid = Number(item.bid) || Number(item.ask) || 0;
+      const featuredIdx = FEATURED_WALLET_SLUGS.indexOf(slug);
+      return {
+        slug,
+        name: String(item.prettyName || item.name || slug).trim(),
+        venta: ask,
+        compra: bid,
+        usdType: String(item.usdType || 'USD').trim(),
+        pctVariation: Number.isFinite(Number(item.pct_variation))
+          ? Number(item.pct_variation)
+          : 0,
+        isBank: Boolean(item.isBank),
+        is24x7: Boolean(item.is24x7),
+        featured: featuredIdx !== -1,
+        featuredOrder: featuredIdx !== -1 ? featuredIdx : 999,
+        updatedAt: item.lastSeenAt || new Date().toISOString(),
+      };
+    })
+    .sort((a, b) => {
+      if (a.featuredOrder !== b.featuredOrder) {
+        return a.featuredOrder - b.featuredOrder;
+      }
+      if (a.isBank !== b.isBank) return a.isBank ? 1 : -1;
+      return a.venta - b.venta;
+    });
+
+  const payload = {
+    items,
+    fetchedAt: new Date().toISOString(),
+  };
+
+  try {
+    window.localStorage.setItem(WALLET_DOLAR_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+
+  return { ...payload, fromCache: false };
 }
 
 export function readCryptoCache() {
